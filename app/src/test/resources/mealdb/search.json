@@ -1,0 +1,24 @@
+{
+  "meals": [
+    {
+      "idMeal": "42",
+      "strMeal": " Bean stew ",
+      "strInstructions": "Simmer.",
+      "strCategory": "Side",
+      "strArea": "French",
+      "strMealThumb": null,
+      "strIngredient1": " Green beans ",
+      "strMeasure1": "2 cups ",
+      "strIngredient2": " ",
+      "strMeasure2": "unused",
+      "strIngredient3": null,
+      "strIngredient20": "Salt",
+      "strMeasure20": null,
+      "strIngredient21": "ignored"
+    },
+    {
+      "strMeal": "No ID"
+    },
+    null
+  ]
+}
