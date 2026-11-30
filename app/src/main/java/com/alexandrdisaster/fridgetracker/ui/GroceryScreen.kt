@@ -55,11 +55,11 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 
-private enum class PantryTab { Fridge, Shopping }
+private enum class PantryTab { Fridge, Shopping, Recipes }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GroceryScreen(viewModel: GroceryViewModel) {
+internal fun GroceryScreen(viewModel: GroceryViewModel, recipes: RecipesViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable { mutableStateOf(PantryTab.Fridge) }
     var editingItem by remember { mutableStateOf<GroceryItem?>(null) }
@@ -100,12 +100,13 @@ fun GroceryScreen(viewModel: GroceryViewModel) {
                         onClick = { selectedTab = PantryTab.Shopping },
                         text = { Text("Shopping (${state.shoppingItems.count { !it.isChecked }})") },
                     )
+                    Tab(selected = selectedTab == PantryTab.Recipes, onClick = { selectedTab = PantryTab.Recipes }, text = { Text("Recipes") })
                 }
             }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
-            FloatingActionButton(onClick = {
+            if (selectedTab != PantryTab.Recipes) FloatingActionButton(onClick = {
                 if (selectedTab == PantryTab.Fridge) {
                     editingItem = null
                     pendingRestocks = emptyList()
@@ -122,6 +123,7 @@ fun GroceryScreen(viewModel: GroceryViewModel) {
             state.isLoading -> CircularProgressIndicator(
                 modifier = Modifier.padding(padding).fillMaxSize().wrapContentSize(Alignment.Center),
             )
+            selectedTab == PantryTab.Recipes -> RecipesScreen(recipes, state, Modifier.padding(padding))
             selectedTab == PantryTab.Fridge -> {
                 if (state.groceries.isEmpty()) {
                     EmptyState(

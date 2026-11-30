@@ -1,5 +1,9 @@
 package com.alexandrdisaster.fridgetracker
 
+import com.alexandrdisaster.fridgetracker.ui.RecipesViewModel
+import com.alexandrdisaster.fridgetracker.recipes.PersonalRecipeStore
+import com.alexandrdisaster.fridgetracker.recipes.TheMealDbProvider
+import java.io.File
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -35,13 +39,17 @@ class MainActivity : ComponentActivity() {
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                GroceryViewModel(repository) as T
+                when (modelClass) {
+                    GroceryViewModel::class.java -> GroceryViewModel(repository)
+                    RecipesViewModel::class.java -> RecipesViewModel(TheMealDbProvider(), PersonalRecipeStore(File(filesDir, "recipes")), repository)
+                    else -> error("Unknown ViewModel: $modelClass")
+                } as T
         }
 
         setContent {
             MaterialTheme {
                 val groceryViewModel: GroceryViewModel = viewModel(factory = factory)
-                GroceryScreen(groceryViewModel)
+                GroceryScreen(groceryViewModel, viewModel(factory = factory))
             }
         }
     }
