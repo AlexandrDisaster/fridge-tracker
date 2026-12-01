@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -235,7 +236,7 @@ private fun RecipeCard(
         shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column {
             Box {
-                RecipePhoto(recipe.thumbnailUrl, recipe.name, Modifier.fillMaxWidth().height(182.dp))
+                RecipePhoto(recipe.thumbnailUrl, recipe.name, Modifier.fillMaxWidth(), 182.dp)
                 Row(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
                     personalEditor?.let { action ->
                         TextButton(onClick = { action(recipe) }, modifier = Modifier.background(MaterialTheme.colorScheme.surface.copy(.92f), CircleShape)) { Text("Edit") }
@@ -291,7 +292,7 @@ private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping:
     var totalMinutes by remember(recipe.id, vm.userFacts) { mutableStateOf(facts.total.value?.high?.toString().orEmpty()) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = { vm.detail = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("‹ Back to recipes") }
-        RecipePhoto(recipe.thumbnailUrl, recipe.name, Modifier.fillMaxWidth().height(230.dp))
+        RecipePhoto(recipe.thumbnailUrl, recipe.name, Modifier.fillMaxWidth(), 230.dp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(recipe.name, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
             IconButton(onClick = { vm.toggleFavourite(recipe) }) { Text(if (vm.isFavourite(recipe)) "♥" else "♡", color = MaterialTheme.colorScheme.secondary) }
@@ -352,9 +353,13 @@ private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping:
                     if (assessment.availableAmount != null) Text("Available: ${assessment.availableAmount} ${assessment.unit.orEmpty()}",
                         style = MaterialTheme.typography.labelSmall)
                     val gap = assessment.shortfall
-                    val listed = if (assessment.unit != null) shoppingAmount(shopping, item.ingredient.name, assessment.unit) else null
-                    val incompatibleListed = shopping.any { ProductNameNormalizer.normalize(it.name) == ProductNameNormalizer.normalize(item.ingredient.name) } && listed == null
-                    if (gap != null && listed != null && listed >= gap) Text("Already on list", color = MaterialTheme.colorScheme.primary)
+                    val matchingShopping = shopping.filter { ProductNameNormalizer.normalize(it.name) == ProductNameNormalizer.normalize(item.ingredient.name) }
+                    val pendingTransfer = matchingShopping.any(ShoppingItem::isPendingTransfer)
+                    val activeShopping = matchingShopping.filterNot(ShoppingItem::isPendingTransfer)
+                    val listed = if (assessment.unit != null) shoppingAmount(activeShopping, item.ingredient.name, assessment.unit) else null
+                    val incompatibleListed = activeShopping.isNotEmpty() && listed == null
+                    if (pendingTransfer) Text("Checked · awaiting transfer to fridge", color = MaterialTheme.colorScheme.secondary)
+                    else if (gap != null && listed != null && listed >= gap) Text("Already on list", color = MaterialTheme.colorScheme.primary)
                     else if (gap != null && assessment.unit != null && gap > 0 && !incompatibleListed) {
                         val toAdd = (gap - (listed ?: 0.0)).coerceAtLeast(0.0)
                         TextButton(onClick = { vm.addMissing(recipe, setOf(index)) }) {
@@ -470,7 +475,7 @@ private object RecipePhotoCache {
 }
 
 @Composable
-private fun RecipePhoto(url: String?, title: String, modifier: Modifier = Modifier) {
+private fun RecipePhoto(url: String?, title: String, modifier: Modifier = Modifier, photoHeight: Dp = 182.dp) {
     var photo by remember(url) { mutableStateOf<LoadedPhoto?>(null) }
     LaunchedEffect(url) {
         photo = LoadedPhoto(null, false)
@@ -488,13 +493,11 @@ private fun RecipePhoto(url: String?, title: String, modifier: Modifier = Modifi
     }
     val bitmap = photo?.bitmap
     if (bitmap == null) {
-        Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                CookbookDoodle(Modifier.size(46.dp))
-                Text(if (photo?.finished == true) "Photo unavailable" else "Loading recipe photo…")
-            }
+        Box(modifier.heightIn(min = 48.dp, max = 64.dp).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+            Text(if (photo?.finished == true) "Photo unavailable" else "Loading recipe photo…",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-    } else Image(bitmap.asImageBitmap(), title, modifier, contentScale = ContentScale.Crop)
+    } else Image(bitmap.asImageBitmap(), title, modifier.height(photoHeight), contentScale = ContentScale.Crop)
 }
 
 @Composable
@@ -599,7 +602,7 @@ private fun shoppingAmount(items: List<ShoppingItem>, name: String, unit: String
         else -> null
     }
     val target = canonical(1.0, unit) ?: return null
-    val sameName = items.asSequence().filter { ProductNameNormalizer.normalize(it.name) == ProductNameNormalizer.normalize(name) }
+    val sameName = items.asSequence().filterNot(ShoppingItem::isPendingTransfer).filter { ProductNameNormalizer.normalize(it.name) == ProductNameNormalizer.normalize(name) }
         .mapNotNull { canonical(it.amount, it.unit) }.filter { it.first == target.first }.sumOf { it.second }
     return sameName / target.second
 }
