@@ -24,7 +24,10 @@ data class ShoppingItem(
     val amount: Double,
     val unit: String,
     val isChecked: Boolean = false,
-)
+) {
+    /** Checked shopping items are pending pantry transfer, not available shopping stock. */
+    val isPendingTransfer: Boolean get() = isChecked
+}
 
 data class ShoppingEntry(
     val name: String,

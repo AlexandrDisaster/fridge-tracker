@@ -211,6 +211,13 @@ internal fun GroceryScreen(viewModel: GroceryViewModel, recipes: RecipesViewMode
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 if (checkedShoppingItems.isNotEmpty()) {
+                                    Text(
+                                        "${checkedShoppingItems.size} checked · excluded from Shopping count until transferred to the fridge",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (checkedShoppingItems.isNotEmpty()) {
                                     Spacer(Modifier.height(8.dp))
                                     Button(onClick = {
                                         pendingRestocks = checkedShoppingItems
