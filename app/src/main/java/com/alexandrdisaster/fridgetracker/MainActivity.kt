@@ -1,5 +1,13 @@
 package com.alexandrdisaster.fridgetracker
 
+import com.alexandrdisaster.fridgetracker.ui.RecipesViewModel
+import com.alexandrdisaster.fridgetracker.recipes.PersonalRecipeStore
+import com.alexandrdisaster.fridgetracker.recipes.RecipeFavoritesStore
+import com.alexandrdisaster.fridgetracker.core.ProductRestockThresholdStore
+import com.alexandrdisaster.fridgetracker.recipes.TheMealDbProvider
+import com.alexandrdisaster.fridgetracker.recipes.assessment.StapleAssumptionsStore
+import com.alexandrdisaster.fridgetracker.recipes.metadata.RecipeFactsStore
+import java.io.File
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -7,12 +15,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.MaterialTheme
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.alexandrdisaster.fridgetracker.data.RoomPantryRepository
 import com.alexandrdisaster.fridgetracker.notifications.ExpiryNotificationScheduler
+import com.alexandrdisaster.fridgetracker.ui.FridgeTheme
 import com.alexandrdisaster.fridgetracker.ui.GroceryScreen
 import com.alexandrdisaster.fridgetracker.ui.GroceryViewModel
 
@@ -35,13 +43,17 @@ class MainActivity : ComponentActivity() {
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                GroceryViewModel(repository) as T
+                when (modelClass) {
+                    GroceryViewModel::class.java -> GroceryViewModel(repository, ProductRestockThresholdStore(File(filesDir, "restock-thresholds.properties")))
+                    RecipesViewModel::class.java -> RecipesViewModel(TheMealDbProvider(), PersonalRecipeStore(File(filesDir, "recipes")), repository, RecipeFavoritesStore(File(filesDir, "recipe-favourites.properties")), StapleAssumptionsStore(File(filesDir, "recipe-staples.properties")), RecipeFactsStore(File(filesDir, "recipe-facts")))
+                    else -> error("Unknown ViewModel: $modelClass")
+                } as T
         }
 
         setContent {
-            MaterialTheme {
+            FridgeTheme {
                 val groceryViewModel: GroceryViewModel = viewModel(factory = factory)
-                GroceryScreen(groceryViewModel)
+                GroceryScreen(groceryViewModel, viewModel(factory = factory))
             }
         }
     }

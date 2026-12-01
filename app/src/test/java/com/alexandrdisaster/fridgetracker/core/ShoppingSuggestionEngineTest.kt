@@ -21,7 +21,10 @@ class ShoppingSuggestionEngineTest {
     fun lowQuantitySuggestsIndependentlyOfExpiryWindow() {
         val item = grocery("g1", "Milk", 0.1, "bottle", today.plusDays(10))
 
-        val suggestions = ShoppingSuggestionEngine.generate(listOf(item), emptyList(), today)
+        val suggestions = ShoppingSuggestionEngine.generate(
+            listOf(item), emptyList(), today,
+            thresholds = mapOf("milk" to ProductRestockThreshold(0.2, "bottle")),
+        )
 
         assertEquals(1, suggestions.size)
         assertEquals("Low remaining amount", suggestions.single().reason)
@@ -42,7 +45,10 @@ class ShoppingSuggestionEngineTest {
     fun combinesLowQuantityAndNearExpiryReasons() {
         val item = grocery("g3", "Cheese", 0.05, "jar", today.plusDays(2))
 
-        val suggestions = ShoppingSuggestionEngine.generate(listOf(item), emptyList(), today)
+        val suggestions = ShoppingSuggestionEngine.generate(
+            listOf(item), emptyList(), today,
+            thresholds = mapOf("cheese" to ProductRestockThreshold(0.1, "jar")),
+        )
 
         assertTrue(suggestions.single().reason.contains("Low remaining amount"))
         assertTrue(suggestions.single().reason.contains("Expires soon"))
@@ -70,19 +76,42 @@ class ShoppingSuggestionEngineTest {
         val lowOnly = grocery("g6", "Water", 0.1, "bottle", today.plusDays(20))
         val expiring = grocery("g7", "Yogurt", 2.0, "jar", today.plusDays(2))
 
-        val suggestions = ShoppingSuggestionEngine.generate(listOf(lowOnly, expiring), emptyList(), today)
+        val suggestions = ShoppingSuggestionEngine.generate(
+            listOf(lowOnly, expiring), emptyList(), today,
+            thresholds = mapOf("water" to ProductRestockThreshold(0.2, "bottle")),
+        )
 
         assertEquals(listOf("Yogurt", "Water"), suggestions.map(ShoppingSuggestion::name))
         assertFalse(suggestions.first().reason.contains("Low remaining amount"))
     }
 
     @Test
-    fun unknownUnitsUseAConservativeSingleUnitThreshold() {
+    fun productRestockAssessmentAggregatesFreshCompatibleBatchesButKeepsExpiryReason() {
+        val first = grocery("c1", "Cheddar", 100.0, "g", today.plusDays(1))
+        val second = grocery("c2", "cheddar", 100.0, "g", today.plusDays(10))
+        val expired = grocery("c3", "CHEDDAR", 500.0, "g", today.minusDays(1))
+        val suggestions = ShoppingSuggestionEngine.generate(
+            listOf(first, second, expired), emptyList(), today,
+            thresholds = mapOf("cheddar" to ProductRestockThreshold(150.0, "g")),
+        )
+        assertEquals(1, suggestions.size)
+        assertTrue(suggestions.single().reason.contains("Expires soon"))
+        assertFalse(suggestions.single().reason.contains("Low remaining amount"))
+    }
+
+    @Test
+    fun unknownUnitsWithoutProductPolicyDoNotTriggerUnsupportedWarnings() {
         val low = grocery("g8", "Special ingredient", 0.5, "scoop", today.plusDays(20))
         val plentiful = grocery("g9", "Another ingredient", 2.0, "scoop", today.plusDays(20))
 
         val suggestions = ShoppingSuggestionEngine.generate(listOf(low, plentiful), emptyList(), today)
 
-        assertEquals(listOf("Special ingredient"), suggestions.map(ShoppingSuggestion::name))
+        assertTrue(suggestions.isEmpty())
+    }
+
+    @Test
+    fun defaultCheddarPolicyDoesNotFlagTwoHundredGrams() {
+        val cheddar = grocery("c1", "Cheddar", 200.0, "g", today.plusDays(10))
+        assertTrue(ShoppingSuggestionEngine.generate(listOf(cheddar), emptyList(), today).isEmpty())
     }
 }

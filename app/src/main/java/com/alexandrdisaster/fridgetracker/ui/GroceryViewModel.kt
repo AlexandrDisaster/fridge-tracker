@@ -3,6 +3,8 @@ package com.alexandrdisaster.fridgetracker.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.alexandrdisaster.fridgetracker.core.GroceryItem
+import com.alexandrdisaster.fridgetracker.core.ProductRestockThreshold
+import com.alexandrdisaster.fridgetracker.core.ProductRestockThresholdStore
 import com.alexandrdisaster.fridgetracker.core.PantryRepository
 import com.alexandrdisaster.fridgetracker.core.ShoppingEntry
 import com.alexandrdisaster.fridgetracker.core.ShoppingItem
@@ -17,6 +19,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class PantryUiState(
     val groceries: List<GroceryItem> = emptyList(),
@@ -24,29 +27,61 @@ data class PantryUiState(
     val suggestions: List<ShoppingSuggestion> = emptyList(),
     val isLoading: Boolean = true,
     val error: String? = null,
+    val restockThresholds: Map<String, ProductRestockThreshold> = emptyMap(),
 )
 
-class GroceryViewModel(private val repository: PantryRepository) : ViewModel() {
+class GroceryViewModel(
+    private val repository: PantryRepository,
+    private val thresholdStore: ProductRestockThresholdStore,
+) : ViewModel() {
     private val errors = MutableStateFlow<String?>(null)
+    private val thresholdValues = MutableStateFlow(ProductRestockThresholdStore.SUGGESTED)
 
     val state: StateFlow<PantryUiState> = combine(
         repository.observeGroceries(),
         repository.observeShoppingItems(),
         errors,
-    ) { groceries, shoppingItems, error ->
+        thresholdValues,
+    ) { groceries, shoppingItems, error, thresholds ->
         PantryUiState(
             groceries = groceries,
             shoppingItems = shoppingItems,
-            suggestions = ShoppingSuggestionEngine.generate(groceries, shoppingItems, LocalDate.now()),
+            suggestions = ShoppingSuggestionEngine.generate(groceries, shoppingItems, LocalDate.now(), thresholds = thresholds),
             isLoading = false,
             error = error,
+            restockThresholds = thresholds,
         )
     }.catch { cause ->
         emit(PantryUiState(isLoading = false, error = cause.message ?: "Could not load pantry data."))
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PantryUiState())
 
     init {
+        viewModelScope.launch {
+            thresholdValues.value = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ProductRestockThresholdStore.effective(
+                    ProductRestockThresholdStore.SUGGESTED,
+                    thresholdStore.list(), thresholdStore.disabled(),
+                )
+            }
+        }
         launchOperation { repository.processExpiredItems(LocalDate.now()) }
+    }
+
+    fun saveRestockThreshold(name: String, amount: Double?, unit: String) {
+        if (name.isBlank() || (amount != null && (!amount.isFinite() || amount <= 0 || unit.isBlank()))) return
+        viewModelScope.launch {
+            try {
+                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    thresholdStore.save(name, amount?.let { ProductRestockThreshold(it, unit) })
+                }
+                thresholdValues.value = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    ProductRestockThresholdStore.effective(
+                        ProductRestockThresholdStore.SUGGESTED,
+                        thresholdStore.list(), thresholdStore.disabled(),
+                    )
+                }
+            } catch (e: Exception) { errors.value = e.message ?: "Could not save threshold." }
+        }
     }
 
     fun saveGrocery(

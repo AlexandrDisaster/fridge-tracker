@@ -36,6 +36,41 @@ class PantryRepositoryTest {
     }
 
     @Test
+    fun recipeShoppingEnsuresTargetWithoutDuplicateOrRepeatedIncrease() = runBlocking {
+        assertTrue(repository.ensureShoppingAmount(ShoppingEntry("Cheddar", 100.0, "g")))
+        assertTrue(repository.ensureShoppingAmount(ShoppingEntry("cheddar", 300.0, "g")))
+        assertTrue(!repository.ensureShoppingAmount(ShoppingEntry("CHEDDAR", 300.0, "g")))
+        val rows = repository.observeShoppingItems().first()
+        assertEquals(1, rows.size)
+        assertEquals(300.0, rows.single().amount, 0.0)
+    }
+
+    @Test
+    fun checkedShoppingQuantityAlsoPreventsDuplicateRecipeAddition() = runBlocking {
+        repository.addShoppingItem(ShoppingEntry("Rice", 200.0, "g"))
+        val id = repository.observeShoppingItems().first().single().id
+        repository.setShoppingItemChecked(id, true)
+        assertTrue(!repository.ensureShoppingAmount(ShoppingEntry("Rice", 150.0, "g")))
+        assertEquals(1, repository.observeShoppingItems().first().size)
+    }
+
+    @Test
+    fun recipeShoppingUsesConservativeAliasesWithoutMergingPepperVarieties() = runBlocking {
+        repository.addShoppingItem(ShoppingEntry("tomato", 2.0, "pcs"))
+        assertTrue(!repository.ensureShoppingAmount(ShoppingEntry("tomatoes", 1.0, "pcs")))
+        repository.addShoppingItem(ShoppingEntry("bell pepper", 1.0, "pcs"))
+        assertTrue(repository.ensureShoppingAmount(ShoppingEntry("black pepper", 1.0, "pcs")))
+        assertEquals(3, repository.observeShoppingItems().first().size)
+    }
+
+    @Test
+    fun recipeShoppingDoesNotClaimCoverageForIncompatibleExistingUnit() = runBlocking {
+        repository.addShoppingItem(ShoppingEntry("Cheddar", 1.0, "cup"))
+        assertTrue(!repository.ensureShoppingAmount(ShoppingEntry("Cheddar", 100.0, "g")))
+        assertEquals(1, repository.observeShoppingItems().first().size)
+    }
+
+    @Test
     fun consumingLastAmountAtomicallyMovesGroceryToShoppingList() = runBlocking {
         val milk = GroceryItem("milk-1", "Milk", 1.0, "L", LocalDate.of(2026, 12, 1))
         repository.saveGrocery(milk)

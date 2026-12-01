@@ -37,6 +37,9 @@ internal interface PantryDao {
     @Query("SELECT * FROM shopping ORDER BY isChecked, name, id")
     fun shopping(): Flow<List<ShoppingRow>>
 
+    @Query("SELECT * FROM shopping ORDER BY name, id")
+    suspend fun shoppingForRequirements(): List<ShoppingRow>
+
     @Query("SELECT * FROM groceries WHERE id = :id")
     suspend fun grocery(id: String): GroceryRow?
 
@@ -49,6 +52,7 @@ internal interface PantryDao {
 
     @Upsert suspend fun save(row: GroceryRow)
     @Insert suspend fun add(row: ShoppingRow)
+    @Update suspend fun updateShopping(row: ShoppingRow)
 
     @Query("DELETE FROM groceries WHERE id = :id")
     suspend fun removeGrocery(id: String)

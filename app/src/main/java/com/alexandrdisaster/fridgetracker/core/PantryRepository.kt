@@ -16,6 +16,9 @@ interface PantryRepository {
     suspend fun adjustAmount(groceryId: String, delta: Double)
     suspend fun removeGrocery(groceryId: String)
     suspend fun addShoppingItem(entry: ShoppingEntry)
+
+    /** Ensure an unchecked shopping quantity reaches a target without increasing it on repeated taps. */
+    suspend fun ensureShoppingAmount(entry: ShoppingEntry): Boolean
     suspend fun setShoppingItemChecked(itemId: String, checked: Boolean)
     suspend fun removeShoppingItem(itemId: String)
 
