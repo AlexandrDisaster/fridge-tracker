@@ -66,6 +66,10 @@ internal fun GroceryScreen(viewModel: GroceryViewModel, recipes: RecipesViewMode
     var pendingRestocks by remember { mutableStateOf<List<ShoppingItem>>(emptyList()) }
     var showGroceryDialog by rememberSaveable { mutableStateOf(false) }
     var showShoppingDialog by rememberSaveable { mutableStateOf(false) }
+    var showThresholdDialog by rememberSaveable { mutableStateOf(false) }
+    var thresholdName by rememberSaveable { mutableStateOf("") }
+    var thresholdAmount by rememberSaveable { mutableStateOf("") }
+    var thresholdUnit by rememberSaveable { mutableStateOf("g") }
     val snackbarHostState = remember { SnackbarHostState() }
     val checkedShoppingItems = state.shoppingItems.filter(ShoppingItem::isChecked)
 
@@ -88,6 +92,14 @@ internal fun GroceryScreen(viewModel: GroceryViewModel, recipes: RecipesViewMode
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }, actions = {
+                    TextButton(onClick = {
+                        thresholdName = state.groceries.firstOrNull()?.name.orEmpty()
+                        val current = state.restockThresholds[com.alexandrdisaster.fridgetracker.core.ProductRestockThresholdStore.normalize(thresholdName)]
+                        thresholdAmount = current?.amount?.toString().orEmpty()
+                        thresholdUnit = current?.unit ?: "g"
+                        showThresholdDialog = true
+                    }) { Text("Restock rules") }
                 })
                 TabRow(selectedTabIndex = selectedTab.ordinal) {
                     Tab(
@@ -254,6 +266,39 @@ internal fun GroceryScreen(viewModel: GroceryViewModel, recipes: RecipesViewMode
                     viewModel.saveGrocery(name, amount, unit, expiry, editingItem?.id)
                     showGroceryDialog = false
                     editingItem = null
+                }
+            },
+        )
+    }
+
+    if (showThresholdDialog) {
+        AlertDialog(
+            onDismissRequest = { showThresholdDialog = false },
+            title = { Text("Product restock rule") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(thresholdName, { thresholdName = it }, label = { Text("Product") }, singleLine = true)
+                    OutlinedTextField(thresholdAmount, { thresholdAmount = it }, label = { Text("Suggest restock below") }, singleLine = true)
+                    OutlinedTextField(thresholdUnit, { thresholdUnit = it }, label = { Text("Unit (g, kg, ml, L, pcs)") }, singleLine = true)
+                    Text("Thresholds are personal suggestions. Unknown products have no low-stock warning.")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val amount = thresholdAmount.toDoubleOrNull()
+                    if (amount != null && amount > 0 && thresholdName.isNotBlank()) {
+                        viewModel.saveRestockThreshold(thresholdName, amount, thresholdUnit)
+                        showThresholdDialog = false
+                    }
+                }) { Text("Save rule") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        if (thresholdName.isNotBlank()) viewModel.saveRestockThreshold(thresholdName, null, thresholdUnit)
+                        showThresholdDialog = false
+                    }) { Text("Disable") }
+                    TextButton(onClick = { showThresholdDialog = false }) { Text("Cancel") }
                 }
             },
         )

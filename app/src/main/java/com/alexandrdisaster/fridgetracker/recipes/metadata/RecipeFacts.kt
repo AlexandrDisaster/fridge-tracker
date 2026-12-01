@@ -20,12 +20,14 @@ data class RecipeFacts(
     val stages: List<Fact<Minutes>> = emptyList(),
     val temperatures: List<Fact<Temperature>> = emptyList(),
     val equipment: List<Fact<Equipment>> = emptyList(),
+    val timingOverride: Boolean = false,
+    val equipmentOverride: Boolean = false,
 )
 
 private fun pattern(s: String) = Regex(s, RegexOption.IGNORE_CASE)
 private val duration = pattern("""(?<![\d./])\b(\d+(?:\.\d+)?)(?:\s*(?:[-–]|to)\s*(\d+(?:\.\d+)?))?\s*(minutes?|mins?|hours?|hrs?)\b""")
 private val heat = pattern("""(?<![\d.-])\b(\d{1,3})\s*°?\s*([cf])\b""")
-private val appliances = pattern("""\b(?:air fryer|slow cooker|pressure cooker|oven|microwave|blender|food processor|skillet)\b""")
+private val appliances = pattern("""\b(?:air fryer|slow cooker|pressure cooker|oven|microwave|blender|food processor|skillet|hob|stovetop|stove|saucepan|sauce pan|pot|frying pan|grill)\b""")
 private val optional = pattern("""\b(?:optional(?:ly)?|if available|alternatively|or)\b""")
 private val required = pattern("""^\s*(?:preheat|use|heat|place|transfer|cook|bake|blend)\b""")
 private val uncertain = pattern("""\b(?:not|never|avoid|without|if|unless|don't)\b""")

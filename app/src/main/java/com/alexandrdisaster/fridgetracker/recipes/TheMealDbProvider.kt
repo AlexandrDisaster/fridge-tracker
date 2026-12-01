@@ -70,7 +70,7 @@ private fun JSONObject.recipe(): Recipe? {
         field("strIngredient$slot")?.let { RecipeIngredient(it, field("strMeasure$slot")) }
     }
     return Recipe(meal.id, meal.name, ingredients, field("strInstructions"), meal.thumbnailUrl,
-        field("strCategory"), field("strArea"))
+        field("strCategory"), field("strArea"), field("strSource"))
 }
 
 private suspend fun fetchMealJson(url: URL): String {

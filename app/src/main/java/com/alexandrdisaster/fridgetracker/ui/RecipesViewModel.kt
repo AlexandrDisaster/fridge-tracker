@@ -1,49 +1,97 @@
-﻿package com.alexandrdisaster.fridgetracker.ui
+package com.alexandrdisaster.fridgetracker.ui
 
-import androidx.compose.runtime.*
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.alexandrdisaster.fridgetracker.core.*
 import com.alexandrdisaster.fridgetracker.recipes.*
-import kotlinx.coroutines.*
+import com.alexandrdisaster.fridgetracker.recipes.assessment.IngredientQuantityStatus
+import com.alexandrdisaster.fridgetracker.recipes.assessment.PantryRecipeAssessment
+import com.alexandrdisaster.fridgetracker.recipes.assessment.StapleAssumptions
+import com.alexandrdisaster.fridgetracker.recipes.assessment.StapleAssumptionsStore
+import com.alexandrdisaster.fridgetracker.recipes.assessment.UseSoonRanking
+import com.alexandrdisaster.fridgetracker.recipes.metadata.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import java.util.Locale
 
-internal enum class RecipeMode { Search, Fridge, Personal }
+internal enum class RecipeMode { Discover, Favorites, Personal }
 
 internal class RecipesViewModel(
     private val provider: RecipeProvider,
     private val store: PersonalRecipeStore,
     private val pantry: PantryRepository,
+    private val favouritesStore: RecipeFavoritesStore,
+    private val stapleStore: StapleAssumptionsStore,
+    private val factsStore: RecipeFactsStore,
 ) : ViewModel() {
-    var mode by mutableStateOf(RecipeMode.Search)
+    var mode by mutableStateOf(RecipeMode.Discover)
         private set
     var query by mutableStateOf("")
     var results by mutableStateOf(emptyList<Recipe>())
         private set
+    var useSoonResults by mutableStateOf(emptyList<Recipe>())
+        private set
     var personal by mutableStateOf(emptyList<Recipe>())
         private set
+    var favourites by mutableStateOf(emptyList<RecipeFavorite>())
+        private set
     var detail by mutableStateOf<Recipe?>(null)
+    var userFacts by mutableStateOf<RecipeFacts?>(null)
+        private set
     var loading by mutableStateOf(false)
+        private set
+    var useSoonLoading by mutableStateOf(false)
         private set
     var searched by mutableStateOf(false)
         private set
     var networkError by mutableStateOf<String?>(null)
         private set
+    var useSoonError by mutableStateOf<String?>(null)
+        private set
     var localMessage by mutableStateOf<String?>(null)
     var saving by mutableStateOf(false)
         private set
+    var fridgeSearch by mutableStateOf(false)
+    var useSoonDays by mutableStateOf(3)
+    var assumedStaples by mutableStateOf(StapleAssumptionsStore.DEFAULT)
+        private set
     private var request: Job? = null
+    private var soonRequest: Job? = null
     private val shoppingLock = Mutex()
 
     init { reload() }
 
     fun reload() = local { refresh() }
+
     private suspend fun refresh() {
         personal = withContext(Dispatchers.IO) { store.list() }
+        favourites = withContext(Dispatchers.IO) { favouritesStore.list() }
+        assumedStaples = withContext(Dispatchers.IO) { stapleStore.load() }
     }
+
+    fun setStapleAssumed(name: String, enabled: Boolean) {
+        val updated = if (enabled) assumedStaples + name else assumedStaples - name
+        assumedStaples = updated
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { stapleStore.save(updated) } }
+            catch (e: Exception) { localMessage = "Could not save pantry staple settings." }
+        }
+    }
+
     fun switch(to: RecipeMode) {
         request?.cancel()
         mode = to
@@ -56,7 +104,7 @@ internal class RecipesViewModel(
 
     fun discover(stock: List<GroceryItem>) {
         val term = query.trim()
-        val fridge = mode == RecipeMode.Fridge
+        val useFridge = fridgeSearch
         request?.cancel()
         results = emptyList()
         searched = true
@@ -64,21 +112,67 @@ internal class RecipesViewModel(
         loading = true
         request = viewModelScope.launch {
             try {
-                results = if (!fridge) provider.searchByName(term) else coroutineScope {
-                    // Bound fan-out; start with the next usable ingredients to expire.
-                    val seeds = stock.filter { !it.expiryDate.isBefore(LocalDate.now()) && it.amount > 0 }
-                        .sortedBy { it.expiryDate }.map { it.name.trim() }.distinctBy { it.lowercase() }.take(3)
-                    val groups = seeds.map { async { provider.searchByIngredient(it).take(4) } }.awaitAll()
-                    groups.flatten().distinctBy { it.id }.map { async { provider.getDetails(it.id) } }
-                        .awaitAll().filterNotNull()
-                }
+                results = if (!useFridge) {
+                    if (term.isBlank()) emptyList() else provider.searchByName(term)
+                } else fetchFridgeCandidates(stock, LocalDate.now(), useSoonDays, useSoonOnly = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                networkError = "Could not load TheMealDB recipes. Check your connection and retry. Personal recipes work offline."
+                networkError = "Could not load recipes. Check your connection and retry. Your saved recipes remain available offline."
             } finally {
                 if (isActive) loading = false
             }
+        }
+    }
+
+    fun refreshUseSoon(stock: List<GroceryItem>, today: LocalDate = LocalDate.now()) {
+        soonRequest?.cancel()
+        useSoonError = null
+        useSoonLoading = true
+        soonRequest = viewModelScope.launch {
+            try {
+                useSoonResults = fetchFridgeCandidates(stock, today, useSoonDays, useSoonOnly = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                useSoonError = "Use-it-soon suggestions need a connection. You can still search and cook from saved recipes."
+                useSoonResults = emptyList()
+            } finally {
+                if (isActive) useSoonLoading = false
+            }
+        }
+    }
+
+    private suspend fun fetchFridgeCandidates(
+        stock: List<GroceryItem>, today: LocalDate, horizon: Int, useSoonOnly: Boolean,
+    ): List<Recipe> {
+        val relevant = stock.filter {
+            it.amount > 0 && !it.expiryDate.isBefore(today) &&
+                (!useSoonOnly || !it.expiryDate.isAfter(today.plusDays(horizon.toLong())))
+        }.sortedBy { it.expiryDate }
+        val personalCandidates = if (relevant.isEmpty()) emptyList() else personal
+        val remoteDetails = try {
+            if (relevant.isEmpty()) emptyList() else {
+                val seeds = relevant.map { it.name.trim() }.distinctBy { it.lowercase(Locale.ROOT) }.take(3)
+                coroutineScope {
+                    val summaries = seeds.map { seed -> async { provider.searchByIngredient(seed).take(6) } }.awaitAll()
+                        .flatten().distinctBy { it.id }.take(12)
+                    summaries.map { summary -> async { provider.getDetails(summary.id) } }
+                        .awaitAll().filterNotNull()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val message = "TheMealDB suggestions need a connection. Saved personal recipes still work offline."
+            if (useSoonOnly) useSoonError = message else networkError = message
+            emptyList()
+        }
+        val details = (remoteDetails + personalCandidates).distinctBy { it.id }
+        return if (useSoonOnly) {
+            UseSoonRanking.rank(details, stock, today, horizon, StapleAssumptions(assumedStaples)).map { it.recipe }
+        } else {
+            RecipeMatcher.rank(details, stock, today, StapleAssumptions(assumedStaples), horizon.toLong()).map { it.recipe }
         }
     }
 
@@ -89,8 +183,26 @@ internal class RecipesViewModel(
         viewModelScope.launch {
             try { action() }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { localMessage = e.message ?: "Could not access personal recipes." }
+            catch (e: Exception) { localMessage = e.message ?: "Could not access saved recipes." }
             finally { saving = false }
+        }
+    }
+
+    fun openRecipe(recipe: Recipe) {
+        detail = recipe
+        userFacts = null
+        viewModelScope.launch {
+            userFacts = withContext(Dispatchers.IO) { factsStore.load(recipe.id) }
+        }
+    }
+
+    fun saveFacts(recipeId: String, facts: RecipeFacts) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { factsStore.save(recipeId, facts) }
+                userFacts = withContext(Dispatchers.IO) { factsStore.load(recipeId) }
+                localMessage = "Recipe metadata saved."
+            } catch (e: Exception) { localMessage = "Could not save recipe metadata." }
         }
     }
 
@@ -100,24 +212,122 @@ internal class RecipesViewModel(
         detail = recipe
         done()
     }
+
     fun delete(id: String) = local {
-        withContext(Dispatchers.IO) { store.delete(id) }
+        withContext(Dispatchers.IO) { store.delete(id); factsStore.delete(id) }
         refresh()
         detail = null
+    }
+
+    fun isFavourite(recipe: Recipe): Boolean {
+        val providerKey = if (recipe.id.startsWith("personal:")) "personal" else "themealdb"
+        return favourites.any { it.provider == providerKey && it.id == recipe.id }
+    }
+
+    fun toggleFavourite(recipe: Recipe) {
+        val providerKey = if (recipe.id.startsWith("personal:")) "personal" else "themealdb"
+        local {
+            withContext(Dispatchers.IO) {
+                if (favourites.any { it.provider == providerKey && it.id == recipe.id }) {
+                    favouritesStore.remove(providerKey, recipe.id)
+                } else {
+                    favouritesStore.put(RecipeFavorite(providerKey, recipe.id, recipe.name, recipe.thumbnailUrl))
+                }
+            }
+            refresh()
+        }
+    }
+
+    fun openFavourite(favourite: RecipeFavorite) {
+        request?.cancel()
+        loading = true
+        request = viewModelScope.launch {
+            try {
+                detail = if (favourite.provider == "personal") {
+                    personal.firstOrNull { it.id == favourite.id }
+                        ?: Recipe(favourite.id, favourite.name, emptyList())
+                } else {
+                    provider.getDetails(favourite.id)
+                        ?: Recipe(favourite.id, favourite.name, emptyList(), thumbnailUrl = favourite.thumbnailUrl)
+                }
+                userFacts = withContext(Dispatchers.IO) { factsStore.load(favourite.id) }
+                if (detail?.ingredients.isNullOrEmpty()) {
+                    localMessage = "Saved favourite; full recipe details are currently unavailable."
+                } else localMessage = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                detail = Recipe(favourite.id, favourite.name, emptyList(), thumbnailUrl = favourite.thumbnailUrl)
+                localMessage = "Saved favourite; full recipe details could not be loaded offline."
+            } finally {
+                if (isActive) loading = false
+            }
+        }
+    }
+
+    fun addConfirmedShoppingIngredient(name: String, amount: Double, unit: String) {
+        if (name.isBlank() || !amount.isFinite() || amount <= 0 || unit.isBlank()) {
+            localMessage = "Enter a positive amount and a unit first."
+            return
+        }
+        viewModelScope.launch {
+            try {
+                shoppingLock.withLock {
+                    val added = pantry.ensureShoppingAmount(ShoppingEntry(name.trim(), amount, unit.trim()))
+                    localMessage = if (added) "Added to your shopping list." else "Already on your list or unit needs review."
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { localMessage = "Could not update the shopping list." }
+        }
     }
 
     fun addMissing(recipe: Recipe, selected: Set<Int>) {
         viewModelScope.launch {
             try {
                 shoppingLock.withLock {
-                    val match = RecipeMatcher.match(recipe, pantry.observeGroceries().first())
-                    val chosen = match.copy(ingredients = match.ingredients.filterIndexed { i, _ -> i in selected })
-                    val entries = RecipeMatcher.shoppingAdditions(chosen, pantry.observeShoppingItems().first())
-                    entries.forEach { pantry.addShoppingItem(it) }
-                    localMessage = if (entries.isEmpty()) "Nothing new to add." else "Added to shopping: " + entries.joinToString { it.name }
+                    val currentPantry = pantry.observeGroceries().first()
+                    val picked = recipe.ingredients.filterIndexed { index, _ -> index in selected }
+                    var added = 0
+                    var needsConfirmation = false
+                    for (ingredient in picked) {
+                        val assessed = PantryRecipeAssessment.assess(ingredient, currentPantry, staples = StapleAssumptions(assumedStaples))
+                        if (assessed.status == IngredientQuantityStatus.ASSUMED_STAPLE ||
+                            assessed.status == IngredientQuantityStatus.SUFFICIENT) continue
+                        val missing = assessed.shortfall
+                        val unit = assessed.unit
+                        if (missing == null || unit == null) {
+                            needsConfirmation = true
+                            continue
+                        }
+                        if (pantry.ensureShoppingAmount(ShoppingEntry(ingredient.name, missing, unit))) added++
+                    }
+                    localMessage = when {
+                        added > 0 && needsConfirmation -> "Added calculable gaps. Confirm amounts for ingredients with unclear measures."
+                        added > 0 -> "Added missing amounts to your shopping list."
+                        needsConfirmation -> "Confirm an amount and unit for unclear recipe measures before adding."
+                        else -> "Already on your list or nothing selected."
+                    }
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { localMessage = "Could not finish adding ingredients. Check your shopping list and retry." }
+            catch (e: Exception) { localMessage = "Could not update the shopping list. Please retry." }
         }
+    }
+
+    private fun normalize(value: String) = value.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+
+    private fun convert(amount: Double, unit: String, to: String): Double? {
+        val source = normalizeUnit(unit) ?: return null
+        val target = normalizeUnit(to) ?: return null
+        if (source.first != target.first) return null
+        return amount * source.second / target.second
+    }
+
+    private fun normalizeUnit(unit: String): Pair<String, Double>? = when (unit.trim().lowercase()) {
+        "g", "gram", "grams" -> "mass" to 1.0
+        "kg", "kilogram", "kilograms" -> "mass" to 1000.0
+        "ml", "milliliter", "milliliters" -> "volume" to 1.0
+        "l", "liter", "liters", "litre", "litres" -> "volume" to 1000.0
+        "pc", "pcs", "piece", "pieces" -> "count" to 1.0
+        else -> null
     }
 }

@@ -12,6 +12,7 @@ data class Recipe(
     val thumbnailUrl: String? = null,
     val category: String? = null,
     val area: String? = null,
+    val sourceUrl: String? = null,
 )
 
 /** No matches return an empty list (or null for an ID). Request/format failures throw IOException. */

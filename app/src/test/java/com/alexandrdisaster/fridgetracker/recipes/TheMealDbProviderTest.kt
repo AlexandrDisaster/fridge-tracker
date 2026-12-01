@@ -70,6 +70,14 @@ class TheMealDbProviderTest {
         }
     }
 
+    @Test fun parsesOriginalSourceLinkWhenProvided() = runBlocking {
+        val provider = TheMealDbProvider {
+            """{"meals":[{"idMeal":"9","strMeal":"Meal","strSource":"https://example.org/source","strIngredient1":"Rice","strMeasure1":"100 g"}]}"""
+        }
+        val recipe = provider.getDetails("9")!!
+        assertEquals("https://example.org/source", recipe.sourceUrl)
+    }
+
     @Test fun detailRequestsShareFourSlots() = runBlocking {
         val count = AtomicInteger()
         val peak = AtomicInteger()

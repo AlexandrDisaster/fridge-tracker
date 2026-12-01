@@ -95,6 +95,43 @@ class RoomPantryRepository internal constructor(
         dao.add(ShoppingRow(UUID.randomUUID().toString(), entry.name, entry.amount, entry.unit))
     }
 
+    override suspend fun ensureShoppingAmount(entry: ShoppingEntry): Boolean = db.withTransaction {
+        require(entry.name.isNotBlank() && entry.unit.isNotBlank())
+        require(entry.amount.isFinite() && entry.amount > 0.0)
+        val name = ProductNameNormalizer.normalize(entry.name)
+        val same = dao.shoppingForRequirements().filter { ProductNameNormalizer.normalize(it.name) == name }
+        if (same.isEmpty()) {
+            dao.add(ShoppingRow(UUID.randomUUID().toString(), entry.name.trim(), entry.amount, entry.unit.trim()))
+            return@withTransaction true
+        }
+        val target = quantity(entry.amount, entry.unit) ?: return@withTransaction false
+        val compatible = same.mapNotNull { row ->
+            quantity(row.amount, row.unit)?.takeIf { it.unit == target.unit }?.let { row to it.amount }
+        }
+        if (compatible.isEmpty()) return@withTransaction false
+        val current = compatible.sumOf { it.second }
+        val gap = (target.amount - current).coerceAtLeast(0.0)
+        if (gap <= 1e-9) return@withTransaction false
+        val (row, rowAmount) = compatible.first()
+        val factor = quantity(1.0, row.unit)?.amount ?: return@withTransaction false
+        dao.updateShopping(row.copy(amount = rowAmount / factor + gap / factor))
+        true
+    }
+
+    private data class CanonicalQuantity(val amount: Double, val unit: String)
+    private fun quantity(amount: Double, unit: String): CanonicalQuantity? {
+        if (!amount.isFinite() || amount <= 0) return null
+        val normalized = when (unit.trim().lowercase()) {
+            "g", "gram", "grams" -> CanonicalQuantity(amount, "g")
+            "kg", "kilogram", "kilograms" -> CanonicalQuantity(amount * 1000.0, "g")
+            "ml", "milliliter", "milliliters" -> CanonicalQuantity(amount, "ml")
+            "l", "liter", "liters", "litre", "litres" -> CanonicalQuantity(amount * 1000.0, "ml")
+            "pc", "pcs", "piece", "pieces" -> CanonicalQuantity(amount, "pcs")
+            else -> return null
+        }
+        return normalized.takeIf { it.amount.isFinite() }
+    }
+
     override suspend fun restockShoppingItem(
         shoppingItemId: String, name: String, amount: Double, unit: String, expiryDate: LocalDate,
     ) {

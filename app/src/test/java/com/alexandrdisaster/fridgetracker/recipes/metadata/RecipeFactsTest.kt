@@ -33,6 +33,12 @@ class RecipeFactsTest {
         assertEquals("Optionally use a blender", facts.equipment[1].evidence)
     }
 
+    @Test fun multipleRequiredAppliancesRemainDistinct() {
+        val facts = recipeFacts(recipe("Preheat the air fryer. Heat the microwave."))
+        assertEquals(listOf("air fryer", "microwave"), facts.equipment.map { it.value?.name })
+        assertEquals(listOf(Requirement.REQUIRED, Requirement.REQUIRED), facts.equipment.map { it.value?.requirement })
+    }
+
     @Test fun explicitOverridesDoNotEraseStages() {
         val total = Fact(Minutes(25.0), Provenance.USER_ENTERED, "25 min")
         val facts = recipeFacts(recipe("Bake 20 min.")) { copy(total = total) }

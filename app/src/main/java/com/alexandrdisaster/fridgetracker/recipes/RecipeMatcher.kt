@@ -3,6 +3,9 @@ package com.alexandrdisaster.fridgetracker.recipes
 import com.alexandrdisaster.fridgetracker.core.GroceryItem
 import com.alexandrdisaster.fridgetracker.core.ShoppingEntry
 import com.alexandrdisaster.fridgetracker.core.ShoppingItem
+import com.alexandrdisaster.fridgetracker.recipes.assessment.IngredientQuantityStatus
+import com.alexandrdisaster.fridgetracker.recipes.assessment.PantryRecipeAssessment
+import com.alexandrdisaster.fridgetracker.recipes.assessment.StapleAssumptions
 import java.time.LocalDate
 import java.util.Locale
 
@@ -13,6 +16,7 @@ data class IngredientMatch(
     val status: IngredientStatus,
     val shortfall: ShoppingEntry? = null,
     val usesNearExpiry: Boolean = false,
+    val expiringUseFraction: Double = 0.0,
 )
 
 data class RecipeMatch(val recipe: Recipe, val ingredients: List<IngredientMatch>) {
@@ -32,62 +36,71 @@ object RecipeMatcher {
     )
     private fun key(s: String) = normalize(s).let { aliases[it] ?: it }
 
-    private data class Quantity(val amount: Double, val unit: String)
-    private fun quantity(amount: Double, unit: String): Quantity? = when (normalize(unit)) {
-        "g", "gram", "grams" -> Quantity(amount, "g")
-        "kg", "kilogram", "kilograms" -> Quantity(amount * 1000, "g")
-        "ml", "milliliter", "milliliters" -> Quantity(amount, "ml")
-        "l", "litre", "litres", "liter", "liters" -> Quantity(amount * 1000, "ml")
-        "pcs", "pc", "piece", "pieces" -> Quantity(amount, "pcs")
+    fun match(
+        recipe: Recipe,
+        pantry: List<GroceryItem>,
+        today: LocalDate = LocalDate.now(),
+        staples: StapleAssumptions = StapleAssumptions(),
+        horizonDays: Long = 3,
+    ): RecipeMatch {
+        val remainingPantry = pantry.toMutableList()
+        val matches = recipe.ingredients.map { ingredient ->
+        if (ingredient.name.isBlank()) return@map IngredientMatch(ingredient, IngredientStatus.UNCERTAIN)
+        val assessment = PantryRecipeAssessment.assess(ingredient, remainingPantry, today, staples, horizonDays)
+        val status = when (assessment.status) {
+            IngredientQuantityStatus.SUFFICIENT, IngredientQuantityStatus.ASSUMED_STAPLE -> IngredientStatus.PRESENT
+            IngredientQuantityStatus.MISSING, IngredientQuantityStatus.SHORT -> IngredientStatus.MISSING
+            IngredientQuantityStatus.UNCERTAIN -> IngredientStatus.UNCERTAIN
+        }
+        val shortfall = assessment.shortfall?.takeIf { it > 0.0 }?.let { amount ->
+            assessment.unit?.let { ShoppingEntry(ingredient.name, amount, it) }
+        }
+        val expiringFraction = if (assessment.requiredAmount != null && assessment.requiredAmount > 0)
+            (assessment.expiringAmountUsed / assessment.requiredAmount).coerceIn(0.0, 1.0) else 0.0
+        if (status == IngredientStatus.PRESENT || status == IngredientStatus.MISSING) {
+            assessment.requiredAmount?.let { amount -> assessment.unit?.let { unit ->
+                consume(ingredient.name, amount, unit, remainingPantry, today)
+            } }
+        }
+        IngredientMatch(ingredient, status, shortfall, status == IngredientStatus.PRESENT && expiringFraction > 0.0, expiringFraction)
+        }
+        return RecipeMatch(recipe, matches)
+    }
+
+    private fun consume(name: String, amount: Double, unit: String, pantry: MutableList<GroceryItem>, today: LocalDate) {
+        val target = canonicalUnit(unit) ?: return
+        var left = amount
+        val indices = pantry.indices.sortedBy { pantry[it].expiryDate }
+        for (index in indices) {
+            val batch = pantry[index]
+            if (key(batch.name) != key(name) || batch.expiryDate.isBefore(today) || batch.amount <= 0) continue
+            val source = canonicalUnit(batch.unit) ?: continue
+            if (source.first != target.first) continue
+            val available = batch.amount * source.second
+            val used = minOf(left, available)
+            if (used <= 0) continue
+            pantry[index] = batch.copy(amount = ((available - used).coerceAtLeast(0.0) / source.second))
+            left -= used
+            if (left <= 0) break
+        }
+    }
+
+    private fun canonicalUnit(raw: String): Pair<String, Double>? = when (normalize(raw)) {
+        "g", "gram", "grams" -> "mass" to 1.0
+        "kg", "kilogram", "kilograms" -> "mass" to 1000.0
+        "ml", "milliliter", "milliliters", "millilitre", "millilitres" -> "volume" to 1.0
+        "l", "litre", "litres", "liter", "liters" -> "volume" to 1000.0
+        "pcs", "pc", "piece", "pieces" -> "count" to 1.0
         else -> null
-    }?.takeIf { it.amount.isFinite() && it.amount > 0 }
-
-    private val measurePattern = Regex("""(\d+(?:\.\d+)?(?:/\d+)?)\s*([a-z]*)""")
-    private fun parse(raw: String?): Quantity? {
-        val groups = measurePattern.matchEntire(normalize(raw.orEmpty()))?.groupValues ?: return null
-        val parts = groups[1].split('/')
-        val amount = parts[0].toDoubleOrNull() ?: return null
-        val divisor = if (parts.size == 1) 1.0 else parts[1].toDoubleOrNull() ?: return null
-        return quantity(amount / divisor, groups[2].ifEmpty { "pcs" })
     }
 
-    private data class Lot(val unit: String?, var remaining: Double, val nearExpiry: Boolean)
-
-    fun match(recipe: Recipe, pantry: List<GroceryItem>, today: LocalDate = LocalDate.now()): RecipeMatch {
-        val cutoff = today.plusDays(3)
-        val stock = pantry.filter { !it.expiryDate.isBefore(today) && it.amount.isFinite() && it.amount > 0 }
-            .sortedBy { it.expiryDate }.groupBy({ key(it.name) }) {
-                val qty = quantity(it.amount, it.unit)
-                Lot(qty?.unit, qty?.amount ?: it.amount, !it.expiryDate.isAfter(cutoff))
-            }
-        return RecipeMatch(recipe, recipe.ingredients.map { ingredient ->
-            val lots = stock[key(ingredient.name)].orEmpty().filter { it.remaining > 0 }
-            val need = parse(ingredient.measure)
-            if (ingredient.name.isBlank()) return@map IngredientMatch(ingredient, IngredientStatus.UNCERTAIN)
-            if (need == null) {
-                return@map IngredientMatch(ingredient,
-                    if (lots.isEmpty()) IngredientStatus.MISSING else IngredientStatus.UNCERTAIN)
-            }
-            var left = need.amount
-            var near = false
-            for (lot in lots.filter { it.unit == need.unit }) {
-                val used = minOf(left, lot.remaining)
-                near = near || (used > 0 && lot.nearExpiry)
-                lot.remaining -= used
-                left -= used
-            }
-            when {
-                left <= Math.ulp(need.amount) * 2 && left < need.amount ->
-                    IngredientMatch(ingredient, IngredientStatus.PRESENT, usesNearExpiry = near)
-                lots.any { it.unit != need.unit } -> IngredientMatch(ingredient, IngredientStatus.UNCERTAIN)
-                else -> IngredientMatch(ingredient, IngredientStatus.MISSING,
-                    ShoppingEntry(ingredient.name, left, need.unit), near)
-            }
-        })
-    }
-
-    fun rank(recipes: List<Recipe>, pantry: List<GroceryItem>, today: LocalDate = LocalDate.now()) =
-        recipes.map { match(it, pantry, today) }.sortedWith(
+    fun rank(
+        recipes: List<Recipe>,
+        pantry: List<GroceryItem>,
+        today: LocalDate = LocalDate.now(),
+        staples: StapleAssumptions = StapleAssumptions(),
+        horizonDays: Long = 3,
+    ) = recipes.map { match(it, pantry, today, staples, horizonDays) }.sortedWith(
             compareByDescending<RecipeMatch> { it.coverage }.thenBy { it.missingCount }
                 .thenByDescending { it.nearExpiryCount }.thenBy { normalize(it.recipe.name) }.thenBy { it.recipe.id })
 
