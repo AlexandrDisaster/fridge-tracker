@@ -2,7 +2,7 @@
 
 An offline Android pantry and shopping-list app built with Kotlin, Jetpack Compose, Room and WorkManager.
 
-**[Download the v1.0.0 APK](https://github.com/AlexandrDisaster/fridge-tracker/releases/tag/v1.0.0)** · Android 8.0 (API 26) or newer
+**[Download the v1.1.0 APK](https://github.com/AlexandrDisaster/fridge-tracker/releases/tag/v1.1.0)** · Android 8.0 (API 26) or newer
 
 ## Version 1.1.0 — recipe discovery and clearer shopping status
 
@@ -12,11 +12,11 @@ An offline Android pantry and shopping-list app built with Kotlin, Jetpack Compo
 - Reduced missing-photo placeholders on recipe cards and details while retaining a clear accessible fallback; available recipe photos keep their full layout.
 - Improved pantry restock and recipe quantity assessment, including safer handling of compatible units.
 
-The v1.1.0 source changes are in progress; the v1.0.0 APK linked above remains the latest published installation until a v1.1.0 release is created.
+Version 1.1.0 is published. Download the signed APK from the release linked above; it uses the same release signing key as v1.0.0 for in-place updates.
 
 ## Install on your phone
 
-1. Open the release link on your Android phone and download `fridge-tracker-v1.0.0.apk` from **Assets** (not the source-code ZIP).
+1. Open the release link on your Android phone and download `fridge-tracker-v1.1.0.apk` from **Assets** (not the source-code ZIP).
 2. Open the downloaded APK. If Android asks, allow this browser or file manager to install apps, then install Fridge Tracker. You can disable that permission afterward.
 3. Open the app. On Android 13+, allow notifications if you want pantry alerts; the inventory still works without them.
 
