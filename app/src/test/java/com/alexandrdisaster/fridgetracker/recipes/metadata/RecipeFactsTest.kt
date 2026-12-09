@@ -39,6 +39,48 @@ class RecipeFactsTest {
         assertEquals(listOf(Requirement.REQUIRED, Requirement.REQUIRED), facts.equipment.map { it.value?.requirement })
     }
 
+    @Test fun clearActionsClassifyStageTimesWithoutInventingTotal() {
+        val baked = recipeFacts(recipe("Bake for 25 minutes."))
+        assertEquals(Minutes(25.0), baked.cook.value)
+        assertEquals(Provenance.EXTRACTED, baked.cook.provenance)
+        assertEquals("Bake for 25 minutes", baked.cook.evidence)
+        assertEquals(null, baked.total.value)
+
+        val prepared = recipeFacts(recipe("Chop for 10 minutes."))
+        assertEquals(Minutes(10.0), prepared.prep.value)
+        val rested = recipeFacts(recipe("Let rest for 1 hour 20 minutes."))
+        assertEquals(Minutes(80.0), rested.rest.value)
+    }
+
+    @Test fun multipleCookingStepsAreNotSummedAndDuplicateLabelsAreDeduplicatedOnlyWhenEqual() {
+        val parallel = recipeFacts(recipe("Bake for 25 minutes. Meanwhile bake for 25 minutes."))
+        assertEquals(null, parallel.cook.value)
+        assertEquals(null, parallel.total.value)
+        assertEquals(2, parallel.stages.size)
+
+        val duplicate = recipeFacts(recipe("Cook: 25 minutes; Cook: 25 min."))
+        assertEquals(Minutes(25.0), duplicate.cook.value)
+        val conflicting = recipeFacts(recipe("Cook: 25 minutes; Cook: 30 min."))
+        assertEquals(null, conflicting.cook.value)
+    }
+
+    @Test fun repeatedEquivalentDurationInOneStepIsShownOnce() {
+        val facts = recipeFacts(recipe("Bake for 120–120 min (2 hours)."))
+        assertEquals(Minutes(120.0), facts.cook.value)
+        assertEquals(1, facts.steps.single().durations.size)
+        assertEquals(null, facts.total.value)
+    }
+
+    @Test fun alternativeFanTemperaturesDoNotMakeTheOvenOptional() {
+        val facts = recipeFacts(recipe("Preheat oven to 180 C or 160 C fan."))
+        assertEquals(listOf("oven"), facts.equipment.mapNotNull { it.value?.name })
+        assertEquals(Requirement.REQUIRED, facts.equipment.single().value?.requirement)
+        assertEquals(listOf(null, OvenMode.FAN), facts.temperatures.map { it.value?.mode })
+        val applianceAlternatives = recipeFacts(recipe("Use an air fryer or an oven."))
+        assertEquals(listOf(Requirement.UNKNOWN, Requirement.UNKNOWN),
+            applianceAlternatives.equipment.mapNotNull { it.value?.requirement })
+    }
+
     @Test fun explicitOverridesDoNotEraseStages() {
         val total = Fact(Minutes(25.0), Provenance.USER_ENTERED, "25 min")
         val facts = recipeFacts(recipe("Bake 20 min.")) { copy(total = total) }

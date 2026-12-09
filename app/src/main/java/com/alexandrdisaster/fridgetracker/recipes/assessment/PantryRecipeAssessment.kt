@@ -3,6 +3,7 @@ package com.alexandrdisaster.fridgetracker.recipes.assessment
 import com.alexandrdisaster.fridgetracker.core.GroceryItem
 import com.alexandrdisaster.fridgetracker.core.IngredientNameMapping
 import com.alexandrdisaster.fridgetracker.core.IngredientRelation
+import com.alexandrdisaster.fridgetracker.core.RecipeIngredientApproval
 import com.alexandrdisaster.fridgetracker.core.IngredientResolver
 import com.alexandrdisaster.fridgetracker.core.ProductRestockThreshold
 import com.alexandrdisaster.fridgetracker.recipes.RecipeIngredient
@@ -33,6 +34,9 @@ data class PantryAssessment(
     val expiringAmountUsed: Double = 0.0,
     val possibleMatches: List<String> = emptyList(),
     val matchRelation: IngredientRelation? = null,
+    val approvedAlternatives: List<String> = emptyList(),
+    val possibleMatchRelations: Map<String, IngredientRelation> = emptyMap(),
+    val approvedAlternativeRelations: Map<String, IngredientRelation> = emptyMap(),
 )
 
 data class ProductAssessment(
@@ -59,6 +63,8 @@ object PantryRecipeAssessment {
         staples: StapleAssumptions = StapleAssumptions(),
         horizonDays: Long = 3,
         mappings: List<IngredientNameMapping> = emptyList(),
+        recipeId: String? = null,
+        recipeApprovals: List<RecipeIngredientApproval> = emptyList(),
     ): PantryAssessment {
         require(horizonDays >= 0)
         val key = IngredientResolver.normalize(ingredient.name, mappings)
@@ -69,29 +75,49 @@ object PantryRecipeAssessment {
         val requested = parseIngredientMeasure(ingredient.measure)
         val eligible = pantry.filter { !it.expiryDate.isBefore(today) && it.amount > 0 }
         val resolved = eligible.map { item -> item to IngredientResolver.resolve(ingredient.name, item.name, mappings) }
-        val batches = resolved.filter { it.second.satisfiesRequirement }.map { it.first }
-        val possible = resolved.filter { it.second.requiresConfirmation }
-            .map { it.first.name }.distinct()
-        val possibleRelation = resolved.firstOrNull { it.second.requiresConfirmation }?.second?.relation
+        fun approved(item: GroceryItem, relation: IngredientRelation) = recipeId != null && recipeApprovals.any {
+            it.relation == relation && it.applies(recipeId, ingredient.name, item.name, mappings)
+        }
+        val batches = resolved.filter { (item, relation) ->
+            relation.satisfiesRequirement || approved(item, relation.relation)
+        }.map { it.first }
+        val approvedAlternatives = resolved.filter { (item, relation) ->
+            !relation.satisfiesRequirement && approved(item, relation.relation)
+        }.map { it.first.name }.distinct()
+        val possible = resolved.filter { (item, relation) ->
+            relation.requiresConfirmation && !approved(item, relation.relation)
+        }.map { it.first.name }.distinct()
+        val possibleMatchRelations = resolved.filter { (item, relation) ->
+            relation.requiresConfirmation && !approved(item, relation.relation)
+        }.associate { it.first.name to it.second.relation }
+        val approvedAlternativeRelations = resolved.filter { (item, relation) ->
+            !relation.satisfiesRequirement && approved(item, relation.relation)
+        }.associate { it.first.name to it.second.relation }
+        val possibleRelation = possibleMatchRelations.values.firstOrNull()
         if (requested == null) {
             return PantryAssessment(ingredient,
                 if (batches.isEmpty()) if (possible.isEmpty()) IngredientQuantityStatus.MISSING else IngredientQuantityStatus.UNCERTAIN
                 else IngredientQuantityStatus.UNCERTAIN,
                 earliestExpiry = batches.minOfOrNull { it.expiryDate }, possibleMatches = possible,
-                matchRelation = possibleRelation)
+                matchRelation = possibleRelation, approvedAlternatives = approvedAlternatives,
+                possibleMatchRelations = possibleMatchRelations, approvedAlternativeRelations = approvedAlternativeRelations)
         }
         if (batches.isEmpty()) return PantryAssessment(
             ingredient,
             if (possible.isEmpty()) IngredientQuantityStatus.MISSING else IngredientQuantityStatus.UNCERTAIN,
             requested.amount, 0.0, if (possible.isEmpty()) requested.amount else null, requested.unit,
             possibleMatches = possible, matchRelation = possibleRelation,
+            approvedAlternatives = approvedAlternatives,
+            possibleMatchRelations = possibleMatchRelations, approvedAlternativeRelations = approvedAlternativeRelations,
         )
         val converted = batches.mapNotNull { item ->
             normalize(item.amount, item.unit)?.takeIf { it.unit == requested.unit }?.let { item to it.amount }
         }.sortedBy { it.first.expiryDate }
         if (converted.isEmpty()) return PantryAssessment(ingredient, IngredientQuantityStatus.UNCERTAIN,
             requested.amount, unit = requested.unit, earliestExpiry = batches.minOfOrNull { it.expiryDate },
-            possibleMatches = possible, matchRelation = possibleRelation)
+            possibleMatches = possible, matchRelation = possibleRelation,
+            approvedAlternatives = approvedAlternatives,
+            possibleMatchRelations = possibleMatchRelations, approvedAlternativeRelations = approvedAlternativeRelations)
         val available = converted.sumOf { it.second }
         val shortfall = (requested.amount - available).coerceAtLeast(0.0)
         val sufficient = shortfall <= maxOf(1e-9, requested.amount * 1e-9)
@@ -113,6 +139,7 @@ object PantryRecipeAssessment {
             },
             requested.amount, available, if (hasIncompatibleQuantity && !sufficient) null else shortfall, requested.unit,
             converted.minOfOrNull { it.first.expiryDate }, expiringAmountUsed, possible, possibleRelation,
+            approvedAlternatives, possibleMatchRelations, approvedAlternativeRelations,
         )
     }
 

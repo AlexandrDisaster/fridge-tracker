@@ -30,6 +30,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.alexandrdisaster.fridgetracker.core.GroceryItem
 import com.alexandrdisaster.fridgetracker.core.IngredientNameMapping
+import com.alexandrdisaster.fridgetracker.core.IngredientRelation
 import com.alexandrdisaster.fridgetracker.core.IngredientResolver
 import com.alexandrdisaster.fridgetracker.core.ShoppingItem
 import com.alexandrdisaster.fridgetracker.recipes.*
@@ -54,7 +55,7 @@ internal fun RecipesScreen(vm: RecipesViewModel, pantry: PantryUiState, modifier
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(pantry.groceries, today, vm.useSoonDays, vm.personal) { vm.refreshUseSoon(pantry.groceries, today) }
-    LaunchedEffect(vm.results) {
+    LaunchedEffect(vm.results, pantry.groceries, today, vm.ingredientMappings, vm.assumedStaples, vm.recipeIngredientApprovals) {
         vm.results.forEach { recipe ->
             vm.loadFactsFor(recipe)
             vm.loadRecipeMatch(recipe, pantry.groceries, today)
@@ -172,7 +173,7 @@ private fun Discover(vm: RecipesViewModel, groceries: List<GroceryItem>, today: 
             if (vm.searched && !vm.loading && vm.networkError == null && vm.results.isEmpty()) Text("No matches. Try another search.")
         }
         items(sortRecipes(vm.results, groceries, today, sort, equipment, duration, vm.assumedStaples,
-            vm.ingredientMappings, vm.kitchenSettings, vm.extractedFactsById, vm.savedFacts,
+            vm.ingredientMappings, vm.kitchenSettings, { vm.factsFor(it) },
             { vm.matchFor(it, groceries, today) }), key = { "r-${it.id}" }) { recipe ->
             RecipeCard(recipe, groceries, today, vm, quickEasy = sort == "Quick & easy")
         }
@@ -252,9 +253,16 @@ private fun IngredientMappingsDialog(vm: RecipesViewModel, onDismiss: () -> Unit
                     vm.saveIngredientMapping(alias, canonical); alias = ""; canonical = ""
                 }) { Text("Save ingredient mapping") }
                 vm.ingredientMappings.forEach { mapping ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${mapping.alias} → ${mapping.canonical}", Modifier.weight(1f))
-                        TextButton(onClick = { vm.removeIngredientMapping(mapping.alias) }) { Text("Remove") }
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("${mapping.alias} → ${mapping.canonical}", Modifier.weight(1f))
+                            TextButton(onClick = { vm.removeIngredientMapping(mapping.alias) }) { Text("Remove") }
+                        }
+                        val relation = IngredientResolver.resolve(mapping.alias, mapping.canonical)
+                        if (relation.relation == IngredientRelation.SUBSTITUTE || relation.relation == IngredientRelation.CATEGORY) {
+                            Text("Review: this existing global mapping is a ${relation.relation.name.lowercase()} match, not an equivalent synonym. It has not been rewritten.",
+                                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
                 HorizontalDivider()
@@ -322,7 +330,7 @@ private fun RecipeCard(
     recipe: Recipe, groceries: List<GroceryItem>, today: LocalDate, vm: RecipesViewModel,
     soon: Boolean = false, personalEditor: ((Recipe) -> Unit)? = null, quickEasy: Boolean = false,
 ) {
-    LaunchedEffect(recipe, groceries, today, vm.assumedStaples, vm.ingredientMappings) {
+    LaunchedEffect(recipe, groceries, today, vm.assumedStaples, vm.ingredientMappings, vm.recipeIngredientApprovals) {
         vm.loadFactsFor(recipe)
         vm.loadRecipeMatch(recipe, groceries, today)
     }
@@ -369,7 +377,7 @@ private fun RecipeCard(
 private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping: List<ShoppingItem>,
     today: LocalDate, vm: RecipesViewModel, onEdit: () -> Unit) {
     val context = LocalContext.current
-    LaunchedEffect(recipe, groceries, today, vm.ingredientMappings, vm.assumedStaples) {
+    LaunchedEffect(recipe, groceries, today, vm.ingredientMappings, vm.assumedStaples, vm.recipeIngredientApprovals) {
         vm.loadFactsFor(recipe)
         vm.loadRecipeMatch(recipe, groceries, today)
     }
@@ -483,10 +491,20 @@ private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping:
                     Text(status, style = MaterialTheme.typography.bodySmall)
                     if (assessment.availableAmount != null) Text("Available: ${assessment.availableAmount} ${assessment.unit.orEmpty()}",
                         style = MaterialTheme.typography.labelSmall)
+                    assessment.approvedAlternatives.forEach { candidate ->
+                        val approvedRelation = assessment.approvedAlternativeRelations[candidate]
+                        Text("Using approved ${approvedRelation?.name?.lowercase() ?: "alternative"} for this recipe only: $candidate.",
+                            color = MaterialTheme.colorScheme.secondary)
+                    }
                     assessment.possibleMatches.forEach { candidate ->
-                        Text("Possible ${assessment.matchRelation?.name?.lowercase()} match: $candidate; not counted as available.")
-                        TextButton(onClick = { vm.saveIngredientMapping(candidate, item.ingredient.name) }) {
-                            Text("Confirm $candidate as ${item.ingredient.name}")
+                        val relation = assessment.possibleMatchRelations[candidate] ?: assessment.matchRelation
+                        Text("Possible ${relation?.name?.lowercase() ?: "uncertain"} match: $candidate; not counted as available.")
+                        if (relation == IngredientRelation.CATEGORY || relation == IngredientRelation.SUBSTITUTE) {
+                            TextButton(onClick = {
+                                vm.approveRecipeIngredient(recipe, item.ingredient.name, candidate, relation, groceries, today)
+                            }) { Text("Use $candidate for this recipe only") }
+                            Text("Approval keeps its direction (${item.ingredient.name} needs $candidate) and does not add a global synonym.",
+                                style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     val gap = assessment.shortfall
@@ -542,7 +560,9 @@ private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping:
         title = { Text("Equipment and timing") },
         text = {
             Column(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("User-entered corrections override extracted notes.")
+                Text("User-entered corrections override extracted notes. Enter totals only when known; step times are never added.")
+                Text("Corrections currently apply to overall prep, cook, rest, total and equipment. Per-step setting corrections are not supported.",
+                    style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(requiredEquipment, { requiredEquipment = it }, label = { Text("Required equipment (comma-separated)") })
                 OutlinedTextField(optionalEquipment, { optionalEquipment = it }, label = { Text("Optional equipment") })
                 OutlinedTextField(prepMinutes, { prepMinutes = it }, label = { Text("Prep minutes") })
@@ -670,10 +690,9 @@ private fun CookbookDoodle(modifier: Modifier = Modifier) {
 private fun sortRecipes(
     recipes: List<Recipe>, pantry: List<GroceryItem>, today: LocalDate, sort: String, equip: String,
     duration: Int, staples: Set<String>, mappings: List<IngredientNameMapping>, kitchen: RecipeKitchenSettings,
-    extractedFacts: Map<String, RecipeFacts>, savedFacts: Map<String, RecipeFacts?>,
+    factsFor: (Recipe) -> RecipeFacts,
     matchFor: (Recipe) -> RecipeMatch?,
 ): List<Recipe> {
-    fun factsFor(recipe: Recipe) = mergeRecipeFacts(extractedFacts[recipe.id] ?: RecipeFacts(), savedFacts[recipe.id])
     val filtered = recipes.filter { recipe ->
         val facts = factsFor(recipe)
         val filter = when (equip) {

@@ -6,7 +6,7 @@ import com.alexandrdisaster.fridgetracker.recipes.metadata.Provenance
 
 internal fun parseUserMinutes(raw: String): Fact<Minutes> {
     val value = raw.trim()
-    val range = Regex("""^(\\d+(?:\\.\\d+)?)\\s*[-–]\\s*(\\d+(?:\\.\\d+)?)$""").matchEntire(value)
+    val range = Regex("""^(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)$""").matchEntire(value)
     val minutes = range?.let {
         val low = it.groupValues[1].toDoubleOrNull() ?: return Fact(null)
         val high = it.groupValues[2].toDoubleOrNull() ?: return Fact(null)

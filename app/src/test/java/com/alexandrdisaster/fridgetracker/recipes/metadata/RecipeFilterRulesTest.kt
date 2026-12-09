@@ -43,6 +43,14 @@ class RecipeFilterRulesTest {
         assertTrue(RecipeFilterRules.onlyOwnedEquipment(facts, setOf("Oven", "Hob / pan")))
     }
 
+    @Test fun microwaveOvenIsClassifiedAsMicrowaveForFiltersAndOwnership() {
+        val facts = RecipeFacts(equipment = listOf(Fact(Equipment("microwave oven", Requirement.REQUIRED))))
+        assertTrue(RecipeFilterRules.equipmentMatches(RecipeEquipmentFilter.MICROWAVE, facts, null))
+        assertFalse(RecipeFilterRules.equipmentMatches(RecipeEquipmentFilter.OVEN, facts, null))
+        assertTrue(RecipeFilterRules.onlyOwnedEquipment(facts, setOf("Microwave")))
+        assertFalse(RecipeFilterRules.onlyOwnedEquipment(facts, setOf("Oven")))
+    }
+
     @Test fun unknownEquipmentIsExcludedFromOwnedEquipmentVerification() {
         val unknown = RecipeFacts(equipment = listOf(Fact(Equipment("appliance", Requirement.UNKNOWN))))
         assertFalse(RecipeFilterRules.onlyOwnedEquipment(unknown, setOf("oven")))

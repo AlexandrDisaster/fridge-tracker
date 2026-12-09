@@ -88,6 +88,18 @@ class ManualQaDisplayLogicTest {
         assertNull(stepTimingEvidence(second))
     }
 
+    @Test fun timingEditorParsesRangesAndMarksCorrectionsAsUserEntered() {
+        assertEquals(Minutes(12.0), parseUserMinutes("12").value)
+        val range = parseUserMinutes("15–25")
+        assertEquals(Minutes(15.0, 25.0), range.value)
+        assertEquals(Provenance.USER_ENTERED, range.provenance)
+        assertEquals("Prep 12m · Cook 15–25m · Rest — · Total —",
+            compactTimingSummary(com.alexandrdisaster.fridgetracker.recipes.metadata.RecipeFacts(
+                prep = Fact(Minutes(12.0), Provenance.USER_ENTERED),
+                cook = range,
+            )))
+    }
+
     @Test fun missingOverallTimesRemainUnspecified() {
         val fact = Fact<Minutes>(null)
         assertEquals("Prep: Not specified", timeFactLabel("Prep", fact))

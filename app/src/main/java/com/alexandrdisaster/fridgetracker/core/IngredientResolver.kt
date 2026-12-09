@@ -61,6 +61,10 @@ object IngredientResolver {
         return synonyms[name] ?: name
     }
 
+    /** Prevent known substitutions and directional category links from becoming global synonyms. */
+    fun maySaveAsGlobalSynonym(alias: String, canonical: String): Boolean =
+        resolve(alias, canonical).relation !in setOf(IngredientRelation.CATEGORY, IngredientRelation.SUBSTITUTE)
+
     fun resolve(
         required: String,
         candidate: String,
