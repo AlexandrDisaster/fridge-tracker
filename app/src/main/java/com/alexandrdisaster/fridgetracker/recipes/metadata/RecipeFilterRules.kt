@@ -48,8 +48,8 @@ object RecipeFilterRules {
         val normalized = value.lowercase().replace('-', ' ').replace('/', ' ').replace(Regex("\\s+"), " ").trim()
         return when {
             normalized == "air fryer" || normalized == "airfryer" -> "air fryer"
-            normalized.contains("oven") -> "oven"
             normalized.contains("microwave") -> "microwave"
+            normalized.contains("oven") -> "oven"
             normalized == "blender" -> "blender"
             normalized in setOf("hob", "hob pan", "stove", "stovetop", "pan", "frying pan", "skillet", "saucepan", "sauce pan", "pot") -> "hob"
             normalized == "food processor" || normalized == "processor" -> "food processor"

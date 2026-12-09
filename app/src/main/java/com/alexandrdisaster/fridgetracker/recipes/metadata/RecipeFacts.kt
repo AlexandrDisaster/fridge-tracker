@@ -7,7 +7,7 @@ enum class Requirement { REQUIRED, OPTIONAL, UNKNOWN }
 enum class Target { APPLIANCE, FOOD_INTERNAL, UNKNOWN }
 enum class OvenMode { FAN, CONVENTIONAL }
 
-const val RECIPE_FACTS_PARSER_VERSION = 2
+const val RECIPE_FACTS_PARSER_VERSION = 3
 
 data class Fact<T>(val value: T?, val provenance: Provenance = Provenance.UNKNOWN, val evidence: String? = null)
 data class Minutes(val low: Double, val high: Double = low)
@@ -42,8 +42,12 @@ private val settingPatterns = mapOf(
 )
 private val duration = pattern("""(?<![\d./])\b(?:half\s+an?\s+hour|(\d+(?:\.\d+)?)(?:\s*(?:[-–]|to)\s*(\d+(?:\.\d+)?))?\s*(?:(hours?|hrs?)\b(?:\s+(?:and\s+)?(\d+(?:\.\d+)?)\s*(?:minutes?|mins?)\b)?|(minutes?|mins?)\b))""")
 private val heat = pattern("""(?<![\d.-])\b(\d{1,3})\s*°?\s*([cf])\b""")
-private val appliances = pattern("""\b(?:air[- ]fryer|slow cooker|pressure cooker|oven|microwave|blender|food processor|skillet|hob|stovetop|stove|saucepan|sauce pan|pot|frying pan|pan|grill)\b""")
-private val optional = pattern("""\b(?:optional(?:ly)?|if available|alternatively|or)\b""")
+private val appliances = pattern("""\b(?:air[- ]fryer|microwave(?:\s+oven)?|slow cooker|pressure cooker|blender|food processor|skillet|hob|stovetop|stove|saucepan|sauce pan|pot|frying pan|oven|pan|grill)\b""")
+private val applianceAlternative = pattern("""\b(?:air[- ]fryer|microwave(?:\s+oven)?|slow cooker|pressure cooker|oven|hob|stove|stovetop|pan|grill)\b[^.!?;]{0,50}\bor\b[^.!?;]{0,50}\b(?:air[- ]fryer|microwave(?:\s+oven)?|slow cooker|pressure cooker|oven|hob|stove|stovetop|pan|grill)\b""")
+private val optional = pattern("""\b(?:optional(?:ly)?|if available)\b""")
+private val prepAction = pattern("""\b(?:prepare|chop|dice|mince|slice|grate|peel|shred|mix|combine|whisk|measure|assemble|knead|blend)\b""")
+private val cookAction = pattern("""\b(?:bake|roast|cook|simmer|boil|fry|saute|sauté|grill|broil|air[- ]fry|microwave|steam|poach|toast|sear)\b""")
+private val restAction = pattern("""\b(?:rest|marinate|soak|chill|refrigerate|rise|proof)\b|\blet\s+(?:it\s+)?(?:stand|sit)\b""")
 private val required = pattern("""^\s*(?:preheat|use|heat|place|transfer|cook|bake|blend)\b""")
 private val uncertain = pattern("""\b(?:not|never|avoid|without|if|unless|don't)\b""")
 private val internalCue = pattern("""\b(?:internal(?: temperature)?|core temperature|thermometer)\b""")
@@ -60,6 +64,7 @@ fun recipeFacts(recipe: Recipe, overrideFacts: RecipeFacts.() -> RecipeFacts = {
     val instructions = recipe.instructions.orEmpty()
     val steps = mutableListOf<InstructionStep>()
     val labelled = mutableMapOf<String, MutableList<Fact<Minutes>>>()
+    val inferred = mutableMapOf<String, MutableList<Fact<Minutes>>>()
     for (raw in instructions.split(Regex("""(?<!\d)\.|\.(?!\d)|[;!?\n]"""))) {
         val clause = raw.trim()
         if (clause.isEmpty()) continue
@@ -73,21 +78,32 @@ fun recipeFacts(recipe: Recipe, overrideFacts: RecipeFacts.() -> RecipeFacts = {
             val high = m.groupValues[2].toDoubleOrNull()?.let { it * factor + extra } ?: low
             if (low > high || !high.isFinite()) continue
             val fact = extracted(Minutes(low, high), m.value)
-            val key = label.find(clause.substring(0, m.range.first))?.groupValues?.get(1)?.lowercase()
-            if (key != null) {
-                val field = when {
-                    key.startsWith("prep") -> "prep"
-                    key.startsWith("cook") -> "cook"
-                    key == "total" -> "total"
-                    else -> "rest"
-                }
-                labelled.getOrPut(field) { mutableListOf() }.add(extracted(Minutes(low, high), clause))
+            val before = clause.substring(0, m.range.first)
+            val explicit = label.find(before)?.groupValues?.get(1)?.lowercase()
+            val field = when {
+                explicit?.startsWith("prep") == true -> "prep"
+                explicit?.startsWith("cook") == true -> "cook"
+                explicit == "total" -> "total"
+                explicit != null -> "rest"
+                restAction.findAll(before).lastOrNull() != null -> "rest"
+                cookAction.findAll(before).lastOrNull() != null -> "cook"
+                prepAction.findAll(before).lastOrNull() != null -> "prep"
+                else -> null
             }
-            if (key != "total") stepTimes += fact
+            if (field != null) {
+                val stageFact = extracted(Minutes(low, high), clause)
+                if (explicit != null) labelled.getOrPut(field) { mutableListOf() }.add(stageFact)
+                else {
+                    val inferredForStage = inferred.getOrPut(field) { mutableListOf() }
+                    if (inferredForStage.none { it.evidence == clause && it.value == stageFact.value }) inferredForStage.add(stageFact)
+                }
+            }
+            if (field != "total" && stepTimes.none { it.value == fact.value }) stepTimes += fact
         }
         stages += stepTimes
         for (m in appliances.findAll(clause)) {
             val requirement = when {
+                applianceAlternative.containsMatchIn(clause) -> Requirement.UNKNOWN
                 optional.containsMatchIn(clause) -> Requirement.OPTIONAL
                 uncertain.containsMatchIn(clause) -> Requirement.UNKNOWN
                 required.containsMatchIn(clause) -> Requirement.REQUIRED
@@ -114,7 +130,11 @@ fun recipeFacts(recipe: Recipe, overrideFacts: RecipeFacts.() -> RecipeFacts = {
         }
         steps += InstructionStep(clause, stepTimes, temperatures.drop(tempStart), settings)
     }
-    fun field(name: String): Fact<Minutes> = labelled[name]?.singleOrNull() ?: Fact(null)
+    fun field(name: String): Fact<Minutes> {
+        val explicit = labelled[name].orEmpty().distinctBy { it.value }
+        if (explicit.isNotEmpty()) return explicit.singleOrNull() ?: Fact(null)
+        return inferred[name].orEmpty().singleOrNull() ?: Fact(null)
+    }
     return RecipeFacts(prep = field("prep"), cook = field("cook"), rest = field("rest"),
         total = field("total"), steps = steps, stages = stages, temperatures = temperatures, equipment = equipment).overrideFacts()
 }

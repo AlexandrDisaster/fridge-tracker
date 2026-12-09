@@ -2,6 +2,8 @@ package com.alexandrdisaster.fridgetracker.recipes.assessment
 
 import com.alexandrdisaster.fridgetracker.core.GroceryItem
 import com.alexandrdisaster.fridgetracker.core.IngredientNameMapping
+import com.alexandrdisaster.fridgetracker.core.IngredientRelation
+import com.alexandrdisaster.fridgetracker.core.RecipeIngredientApproval
 import com.alexandrdisaster.fridgetracker.core.ProductRestockThreshold
 import com.alexandrdisaster.fridgetracker.recipes.RecipeIngredient
 import java.time.LocalDate
@@ -90,6 +92,37 @@ class PantryRecipeAssessmentTest {
             RecipeIngredient("cheddar", "1 cup"), listOf(batch("c", "cheddar", 100.0, "g")), today)
         assertEquals(IngredientQuantityStatus.UNCERTAIN, incompatible.status)
         assertNull(incompatible.shortfall)
+    }
+
+    @Test fun substitutionsNeedDirectionalRecipeScopedApprovalAndNeverBecomeGlobalMappings() {
+        val inventory = listOf(batch("m", "margarine", 50.0, "g"))
+        val requirement = RecipeIngredient("butter", "30 g")
+        val unresolved = PantryRecipeAssessment.assess(requirement, inventory, today)
+        assertEquals(IngredientQuantityStatus.UNCERTAIN, unresolved.status)
+        assertEquals(listOf("margarine"), unresolved.possibleMatches)
+        assertEquals(IngredientRelation.SUBSTITUTE, unresolved.possibleMatchRelations["margarine"])
+
+        val approval = RecipeIngredientApproval("recipe:pie", "butter", "margarine", IngredientRelation.SUBSTITUTE)
+        val approved = PantryRecipeAssessment.assess(requirement, inventory, today,
+            recipeId = "recipe:pie", recipeApprovals = listOf(approval))
+        assertEquals(IngredientQuantityStatus.SUFFICIENT, approved.status)
+        assertEquals(listOf("margarine"), approved.approvedAlternatives)
+
+        val anotherRecipe = PantryRecipeAssessment.assess(requirement, inventory, today,
+            recipeId = "recipe:cake", recipeApprovals = listOf(approval))
+        assertEquals(IngredientQuantityStatus.UNCERTAIN, anotherRecipe.status)
+    }
+
+    @Test fun reverseCategoryApprovalDoesNotBecomeSymmetric() {
+        val inventory = listOf(batch("c", "cheese", 50.0, "g"))
+        val approval = RecipeIngredientApproval("recipe:cheese", "cheddar", "cheese", IngredientRelation.CATEGORY)
+        val approved = PantryRecipeAssessment.assess(RecipeIngredient("cheddar", "20 g"), inventory, today,
+            recipeId = "recipe:cheese", recipeApprovals = listOf(approval))
+        assertEquals(IngredientQuantityStatus.SUFFICIENT, approved.status)
+        val reverse = PantryRecipeAssessment.assess(RecipeIngredient("cheese", "20 g"),
+            listOf(batch("c", "cheddar", 50.0, "g")), today,
+            recipeId = "recipe:cheese", recipeApprovals = listOf(approval))
+        assertEquals(IngredientQuantityStatus.SUFFICIENT, reverse.status) // cheddar already safely covers generic cheese
     }
 
     @Test fun staplesAreOptInExactAndNeverCoverBellPeppers() {

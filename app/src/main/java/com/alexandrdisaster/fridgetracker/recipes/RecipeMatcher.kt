@@ -3,6 +3,7 @@ package com.alexandrdisaster.fridgetracker.recipes
 import com.alexandrdisaster.fridgetracker.core.GroceryItem
 import com.alexandrdisaster.fridgetracker.core.IngredientNameMapping
 import com.alexandrdisaster.fridgetracker.core.IngredientResolver
+import com.alexandrdisaster.fridgetracker.core.RecipeIngredientApproval
 import com.alexandrdisaster.fridgetracker.core.ShoppingEntry
 import com.alexandrdisaster.fridgetracker.recipes.assessment.PantryAssessment
 import com.alexandrdisaster.fridgetracker.core.ShoppingItem
@@ -39,11 +40,13 @@ object RecipeMatcher {
         staples: StapleAssumptions = StapleAssumptions(),
         horizonDays: Long = 3,
         mappings: List<IngredientNameMapping> = emptyList(),
+        recipeApprovals: List<RecipeIngredientApproval> = emptyList(),
     ): RecipeMatch {
         val remainingPantry = pantry.toMutableList()
         val matches = recipe.ingredients.map { ingredient ->
         if (ingredient.name.isBlank()) return@map IngredientMatch(ingredient, IngredientStatus.UNCERTAIN)
-        val assessment = PantryRecipeAssessment.assess(ingredient, remainingPantry, today, staples, horizonDays, mappings)
+        val assessment = PantryRecipeAssessment.assess(ingredient, remainingPantry, today, staples, horizonDays,
+            mappings, recipe.id, recipeApprovals)
         val status = when (assessment.status) {
             IngredientQuantityStatus.SUFFICIENT, IngredientQuantityStatus.ASSUMED_STAPLE -> IngredientStatus.PRESENT
             IngredientQuantityStatus.MISSING, IngredientQuantityStatus.SHORT -> IngredientStatus.MISSING
@@ -56,7 +59,7 @@ object RecipeMatcher {
             (assessment.expiringAmountUsed / assessment.requiredAmount).coerceIn(0.0, 1.0) else 0.0
         if (status == IngredientStatus.PRESENT || status == IngredientStatus.MISSING) {
             assessment.requiredAmount?.let { amount -> assessment.unit?.let { unit ->
-                consume(ingredient.name, amount, unit, remainingPantry, today, mappings)
+                consume(recipe.id, ingredient.name, amount, unit, remainingPantry, today, mappings, recipeApprovals)
             } }
         }
         IngredientMatch(ingredient, status, shortfall, status == IngredientStatus.PRESENT && expiringFraction > 0.0,
@@ -65,14 +68,16 @@ object RecipeMatcher {
         return RecipeMatch(recipe, matches)
     }
 
-    private fun consume(name: String, amount: Double, unit: String, pantry: MutableList<GroceryItem>, today: LocalDate, mappings: List<IngredientNameMapping>) {
+    private fun consume(recipeId: String, name: String, amount: Double, unit: String, pantry: MutableList<GroceryItem>, today: LocalDate,
+        mappings: List<IngredientNameMapping>, approvals: List<RecipeIngredientApproval>) {
         val target = canonicalUnit(unit) ?: return
         var left = amount
         val indices = pantry.indices.sortedBy { pantry[it].expiryDate }
         for (index in indices) {
             val batch = pantry[index]
-            if (!IngredientResolver.resolve(name, batch.name, mappings).satisfiesRequirement ||
-                batch.expiryDate.isBefore(today) || batch.amount <= 0) continue
+            val resolution = IngredientResolver.resolve(name, batch.name, mappings)
+            val approved = approvals.any { it.applies(recipeId, name, batch.name, mappings) }
+            if ((!resolution.satisfiesRequirement && !approved) || batch.expiryDate.isBefore(today) || batch.amount <= 0) continue
             val source = canonicalUnit(batch.unit) ?: continue
             if (source.first != target.first) continue
             val available = batch.amount * source.second
@@ -100,7 +105,8 @@ object RecipeMatcher {
         staples: StapleAssumptions = StapleAssumptions(),
         horizonDays: Long = 3,
         mappings: List<IngredientNameMapping> = emptyList(),
-    ) = recipes.map { match(it, pantry, today, staples, horizonDays, mappings) }.sortedWith(
+        recipeApprovals: List<RecipeIngredientApproval> = emptyList(),
+    ) = recipes.map { match(it, pantry, today, staples, horizonDays, mappings, recipeApprovals) }.sortedWith(
             compareByDescending<RecipeMatch> { it.coverage }.thenBy { it.missingCount }
                 .thenByDescending { it.nearExpiryCount }.thenBy { normalize(it.recipe.name) }.thenBy { it.recipe.id })
 
@@ -109,6 +115,7 @@ object RecipeMatcher {
         match: RecipeMatch,
         existing: List<ShoppingItem>,
         mappings: List<IngredientNameMapping> = emptyList(),
+        recipeApprovals: List<RecipeIngredientApproval> = emptyList(),
     ): List<ShoppingEntry> {
         val queued = existing.filterNot { it.isChecked }
         return match.ingredients.filter { it.status == IngredientStatus.MISSING }
@@ -119,8 +126,11 @@ object RecipeMatcher {
                 } ?: return@mapNotNull ShoppingEntry(first.ingredient.name, 1.0, "recipe requirement")
                 val target = canonicalUnit(unit) ?: return@mapNotNull null
                 val requiredBase = lines.sumOf { it.shortfall!!.amount * target.second }
-                val sameName = queued.filter {
-                    IngredientResolver.resolve(first.ingredient.name, it.name, mappings).satisfiesRequirement
+                val sameName = queued.filter { item ->
+                    val resolution = IngredientResolver.resolve(first.ingredient.name, item.name, mappings)
+                    resolution.satisfiesRequirement || recipeApprovals.any { approval ->
+                        approval.applies(match.recipe.id, first.ingredient.name, item.name, mappings)
+                    }
                 }
                 val compatible = sameName.mapNotNull { item ->
                     canonicalUnit(item.unit)?.takeIf { it.first == target.first }?.let { item.amount * it.second }

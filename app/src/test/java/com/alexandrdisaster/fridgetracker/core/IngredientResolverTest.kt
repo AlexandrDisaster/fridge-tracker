@@ -60,6 +60,13 @@ class IngredientResolverTest {
         assertFalse(result.requiresConfirmation)
     }
 
+    @Test fun knownSubstitutionsAndCategoriesCannotBeSavedAsGlobalSynonyms() {
+        assertFalse(IngredientResolver.maySaveAsGlobalSynonym("butter", "margarine"))
+        assertFalse(IngredientResolver.maySaveAsGlobalSynonym("cheese", "cheddar"))
+        assertFalse(IngredientResolver.maySaveAsGlobalSynonym("cheddar", "cheese"))
+        assertTrue(IngredientResolver.maySaveAsGlobalSynonym("courgette", "zucchini"))
+    }
+
     @Test fun substringAndEmptyInputsNeverCreateMatches() {
         assertEquals(IngredientRelation.UNKNOWN, IngredientResolver.resolve("pepper", "pepperoni").relation)
         assertEquals(IngredientRelation.UNKNOWN, IngredientResolver.resolve("salt", "").relation)
