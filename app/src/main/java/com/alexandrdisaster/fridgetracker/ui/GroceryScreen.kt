@@ -69,7 +69,7 @@ internal fun GroceryScreen(viewModel: GroceryViewModel, recipes: RecipesViewMode
     var showThresholdDialog by rememberSaveable { mutableStateOf(false) }
     var thresholdName by rememberSaveable { mutableStateOf("") }
     var thresholdAmount by rememberSaveable { mutableStateOf("") }
-    var thresholdUnit by rememberSaveable { mutableStateOf("g") }
+    var thresholdUnit by rememberSaveable { mutableStateOf("pcs") }
     val snackbarHostState = remember { SnackbarHostState() }
     val checkedShoppingItems = state.shoppingItems.filter(ShoppingItem::isChecked)
 
@@ -97,7 +97,7 @@ internal fun GroceryScreen(viewModel: GroceryViewModel, recipes: RecipesViewMode
                         thresholdName = state.groceries.firstOrNull()?.name.orEmpty()
                         val current = state.restockThresholds[com.alexandrdisaster.fridgetracker.core.ProductRestockThresholdStore.normalize(thresholdName)]
                         thresholdAmount = current?.amount?.toString().orEmpty()
-                        thresholdUnit = current?.unit ?: "g"
+                        thresholdUnit = restockRuleDefaultUnit(thresholdName, state.groceries, current?.unit)
                         showThresholdDialog = true
                     }) { Text("Restock rules") }
                 })
@@ -286,7 +286,8 @@ internal fun GroceryScreen(viewModel: GroceryViewModel, recipes: RecipesViewMode
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(thresholdName, { thresholdName = it }, label = { Text("Product") }, singleLine = true)
                     OutlinedTextField(thresholdAmount, { thresholdAmount = it }, label = { Text("Suggest restock below") }, singleLine = true)
-                    OutlinedTextField(thresholdUnit, { thresholdUnit = it }, label = { Text("Unit (g, kg, ml, L, pcs)") }, singleLine = true)
+                    OutlinedTextField(thresholdUnit, { thresholdUnit = it }, label = { Text("Unit (same as product, e.g. pcs, g, ml)") }, singleLine = true)
+                    Text("Use the product's tracked unit. New products default to pcs; editing keeps the saved threshold amount and unit.")
                     Text("Thresholds are personal suggestions. Unknown products have no low-stock warning.")
                 }
             },

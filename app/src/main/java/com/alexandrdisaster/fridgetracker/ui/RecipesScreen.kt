@@ -29,7 +29,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.alexandrdisaster.fridgetracker.core.GroceryItem
-import com.alexandrdisaster.fridgetracker.core.ProductNameNormalizer
 import com.alexandrdisaster.fridgetracker.core.ShoppingItem
 import com.alexandrdisaster.fridgetracker.recipes.*
 import com.alexandrdisaster.fridgetracker.recipes.assessment.*
@@ -313,10 +312,8 @@ private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping:
                     Text("Step timings (not summed)")
                     facts.stages.forEach { fact ->
                         Column {
-                            SuggestionChip(onClick = {}, label = {
-                                Text("${fact.value?.let { "${it.low.toInt()}–${it.high.toInt()} min" } ?: "Duration unclear"} · ${fact.provenance.name.lowercase()}")
-                            })
-                            fact.evidence?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            SuggestionChip(onClick = {}, label = { Text(stepTimingLabel(fact)) })
+                            stepTimingEvidence(fact)?.let { Text("Source: $it", style = MaterialTheme.typography.bodySmall) }
                         }
                     }
                 }
@@ -353,25 +350,32 @@ private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping:
                     if (assessment.availableAmount != null) Text("Available: ${assessment.availableAmount} ${assessment.unit.orEmpty()}",
                         style = MaterialTheme.typography.labelSmall)
                     val gap = assessment.shortfall
-                    val matchingShopping = shopping.filter { ProductNameNormalizer.normalize(it.name) == ProductNameNormalizer.normalize(item.ingredient.name) }
-                    val pendingTransfer = matchingShopping.any(ShoppingItem::isPendingTransfer)
-                    val activeShopping = matchingShopping.filterNot(ShoppingItem::isPendingTransfer)
-                    val listed = if (assessment.unit != null) shoppingAmount(activeShopping, item.ingredient.name, assessment.unit) else null
-                    val incompatibleListed = activeShopping.isNotEmpty() && listed == null
-                    if (pendingTransfer) Text("Checked · awaiting transfer to fridge", color = MaterialTheme.colorScheme.secondary)
-                    else if (gap != null && listed != null && listed >= gap) Text("Already on list", color = MaterialTheme.colorScheme.primary)
-                    else if (gap != null && assessment.unit != null && gap > 0 && !incompatibleListed) {
-                        val toAdd = (gap - (listed ?: 0.0)).coerceAtLeast(0.0)
-                        TextButton(onClick = { vm.addMissing(recipe, setOf(index)) }) {
-                            Text("Add missing amount: $toAdd ${assessment.unit} (short $gap)")
+                    if (assessment.status != IngredientQuantityStatus.SUFFICIENT &&
+                        assessment.status != IngredientQuantityStatus.ASSUMED_STAPLE) {
+                        val coverage = recipeShoppingCoverage(gap, item.ingredient.name, assessment.unit, shopping)
+                        if (coverage.pendingTransfer) Text("Checked · awaiting transfer to fridge", color = MaterialTheme.colorScheme.secondary)
+                        when (coverage.status) {
+                            ShoppingCoverageStatus.COVERED -> Text("Already on list", color = MaterialTheme.colorScheme.primary)
+                            ShoppingCoverageStatus.PARTIAL -> {
+                                val toAdd = (gap!! - coverage.listedAmount).coerceAtLeast(0.0)
+                                TextButton(onClick = { vm.addMissing(recipe, setOf(index)) }) {
+                                    Text("Add missing amount: $toAdd ${assessment.unit} (short $gap)")
+                                }
+                            }
+                            ShoppingCoverageStatus.INCOMPATIBLE ->
+                                Text("Shopping amount/unit is incompatible; check it before relying on it.")
+                            ShoppingCoverageStatus.NONE -> if (gap != null && assessment.unit != null && gap > 0) {
+                                TextButton(onClick = { vm.addMissing(recipe, setOf(index)) }) {
+                                    Text("Add missing amount: $gap ${assessment.unit}")
+                                }
+                            } else if (assessment.status == IngredientQuantityStatus.UNCERTAIN || assessment.requiredAmount == null) {
+                                TextButton(onClick = {
+                                    amountIngredient = item.ingredient
+                                    confirmedAmount = "1"
+                                    confirmedUnit = "pcs"
+                                }) { Text("Confirm amount & add") }
+                            }
                         }
-                    } else if (incompatibleListed) Text("Already on list · amount/unit needs checking")
-                    else if (assessment.status == IngredientQuantityStatus.UNCERTAIN || assessment.requiredAmount == null) {
-                        TextButton(onClick = {
-                            amountIngredient = item.ingredient
-                            confirmedAmount = "1"
-                            confirmedUnit = "pcs"
-                        }) { Text("Confirm amount & add") }
                     }
                 }
             }
@@ -561,7 +565,7 @@ private fun sortRecipes(recipes: List<Recipe>, pantry: List<GroceryItem>, today:
     }
 }
 
-private fun timeFactLabel(label: String, fact: Fact<Minutes>): String {
+internal fun timeFactLabel(label: String, fact: Fact<Minutes>): String {
     val duration = fact.value?.let { minutes ->
         if (minutes.low == minutes.high) "${minutes.high.toInt()} min"
         else "${minutes.low.toInt()}–${minutes.high.toInt()} min"
@@ -590,21 +594,6 @@ private fun recommendationReason(
     val days = java.time.temporal.ChronoUnit.DAYS.between(today, used.expiryDate)
     val dateLabel = when (days) { 0L -> "today"; 1L -> "tomorrow"; else -> "in $days days" }
     return "Uses ${used.name} expiring $dateLabel"
-}
-
-private fun shoppingAmount(items: List<ShoppingItem>, name: String, unit: String): Double? {
-    fun canonical(amount: Double, raw: String): Pair<String, Double>? = when (raw.trim().lowercase()) {
-        "g", "gram", "grams" -> "mass" to amount
-        "kg", "kilogram", "kilograms" -> "mass" to amount * 1000
-        "ml", "milliliter", "milliliters" -> "volume" to amount
-        "l", "liter", "liters", "litre", "litres" -> "volume" to amount * 1000
-        "pc", "pcs", "piece", "pieces" -> "count" to amount
-        else -> null
-    }
-    val target = canonical(1.0, unit) ?: return null
-    val sameName = items.asSequence().filterNot(ShoppingItem::isPendingTransfer).filter { ProductNameNormalizer.normalize(it.name) == ProductNameNormalizer.normalize(name) }
-        .mapNotNull { canonical(it.amount, it.unit) }.filter { it.first == target.first }.sumOf { it.second }
-    return sameName / target.second
 }
 
 private fun durationName(index: Int) = listOf("Any time", "Up to 15 min", "Up to 30 min", "Up to 60 min", "Include estimates").getOrElse(index) { "Any time" }
