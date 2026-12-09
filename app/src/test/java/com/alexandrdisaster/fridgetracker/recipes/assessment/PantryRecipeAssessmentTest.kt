@@ -1,6 +1,7 @@
 package com.alexandrdisaster.fridgetracker.recipes.assessment
 
 import com.alexandrdisaster.fridgetracker.core.GroceryItem
+import com.alexandrdisaster.fridgetracker.core.IngredientNameMapping
 import com.alexandrdisaster.fridgetracker.core.ProductRestockThreshold
 import com.alexandrdisaster.fridgetracker.recipes.RecipeIngredient
 import java.time.LocalDate
@@ -104,6 +105,32 @@ class PantryRecipeAssessmentTest {
             assertEquals(IngredientQuantityStatus.MISSING,
                 PantryRecipeAssessment.assess(RecipeIngredient(name, "to taste"), emptyList(), today).status)
         }
+    }
+
+    @Test fun sharedResolverKeepsDirectionalCategoriesAndQualifiedIngredientsDistinct() {
+        val cheddar = PantryRecipeAssessment.assess(
+            RecipeIngredient("cheese", "100 g"), listOf(batch("c", "cheddar", 100.0, "g")), today)
+        assertEquals(IngredientQuantityStatus.SUFFICIENT, cheddar.status)
+        val genericCheese = PantryRecipeAssessment.assess(
+            RecipeIngredient("cheddar", "100 g"), listOf(batch("c", "cheese", 100.0, "g")), today)
+        assertEquals(IngredientQuantityStatus.UNCERTAIN, genericCheese.status)
+        assertNull(genericCheese.shortfall)
+        assertEquals(listOf("cheese"), genericCheese.possibleMatches)
+        assertEquals(IngredientQuantityStatus.MISSING,
+            PantryRecipeAssessment.assess(RecipeIngredient("milk", "100 ml"),
+                listOf(batch("c", "coconut milk", 200.0, "ml")), today).status)
+        assertEquals(IngredientQuantityStatus.MISSING,
+            PantryRecipeAssessment.assess(RecipeIngredient("flour", "100 g"),
+                listOf(batch("c", "gluten-free flour", 200.0, "g")), today).status)
+    }
+
+    @Test fun userMappingsApplyToPantryAssessment() {
+        val mapped = PantryRecipeAssessment.assess(
+            RecipeIngredient("spring onion", "1 pcs"),
+            listOf(batch("s", "scallions", 2.0, "pcs")), today,
+            mappings = listOf(IngredientNameMapping("scallions", "spring onion")),
+        )
+        assertEquals(IngredientQuantityStatus.SUFFICIENT, mapped.status)
     }
 
     @Test fun unknownAndToTasteMeasuresDoNotBecomeInventedQuantities() {

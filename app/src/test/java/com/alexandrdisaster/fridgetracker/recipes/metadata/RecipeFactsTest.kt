@@ -45,4 +45,27 @@ class RecipeFactsTest {
         assertEquals(total, facts.total)
         assertEquals(Provenance.EXTRACTED, facts.stages.single().provenance)
     }
+    @Test fun explicitTimingKeepsTotalSeparate() {
+        val facts = recipeFacts(recipe("Prep: 10 minutes; Cook: 20–25 mins; Rest: half an hour; Total time: 1 hour 20 minutes."))
+        assertEquals(Minutes(10.0), facts.prep.value)
+        assertEquals(Minutes(20.0, 25.0), facts.cook.value)
+        assertEquals(Minutes(30.0), facts.rest.value)
+        assertEquals(Minutes(80.0), facts.total.value)
+        assertEquals("Total time: 1 hour 20 minutes", facts.total.evidence)
+        assertEquals(3, facts.stages.size)
+    }
+
+    @Test fun parallelStepsAreNotSummed() {
+        val facts = recipeFacts(recipe("Marinate for 1 hour 20 minutes. Meanwhile simmer 1.5 hours."))
+        assertEquals(Minutes(80.0), facts.rest.value)
+        assertEquals(listOf(Minutes(80.0), Minutes(90.0)), facts.stages.map { it.value })
+        assertEquals(null, facts.total.value)
+    }
+
+    @Test fun settingsStayWithTheirStep() {
+        val facts = recipeFacts(recipe("Heat pan over medium-high heat. Preheat oven to 180 C fan. Microwave at 800 W. Air-fryer at 200°F."))
+        assertEquals(listOf("pan", "oven", "microwave", "air-fryer"), facts.equipment.map { it.value?.name })
+        assertEquals(listOf("medium-high heat", "Preheat", "800 W"), facts.steps.flatMap { it.settings }.map { it.value?.text })
+        assertEquals(Target.APPLIANCE, facts.steps.last().temperatures.single().value?.target)
+    }
 }

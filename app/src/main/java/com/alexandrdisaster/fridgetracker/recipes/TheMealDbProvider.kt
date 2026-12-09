@@ -61,6 +61,7 @@ private fun JSONObject.summary(): RecipeSummary? {
         field("idMeal") ?: return null,
         field("strMeal") ?: return null,
         field("strMealThumb"),
+        field("idMeal"),
     )
 }
 
@@ -70,7 +71,7 @@ private fun JSONObject.recipe(): Recipe? {
         field("strIngredient$slot")?.let { RecipeIngredient(it, field("strMeasure$slot")) }
     }
     return Recipe(meal.id, meal.name, ingredients, field("strInstructions"), meal.thumbnailUrl,
-        field("strCategory"), field("strArea"), field("strSource"))
+        field("strCategory"), field("strArea"), field("strSource"), meal.providerId, "TheMealDB")
 }
 
 private suspend fun fetchMealJson(url: URL): String {

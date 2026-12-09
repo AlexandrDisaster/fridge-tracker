@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.alexandrdisaster.fridgetracker.core.GroceryItem
+import com.alexandrdisaster.fridgetracker.core.IngredientNameMapping
+import com.alexandrdisaster.fridgetracker.core.IngredientNameMappingStore
 import com.alexandrdisaster.fridgetracker.core.ShoppingEntry
 import java.time.LocalDate
 import kotlinx.coroutines.flow.first
@@ -20,6 +22,7 @@ import org.robolectric.RobolectricTestRunner
 class PantryRepositoryTest {
     private lateinit var database: PantryDatabase
     private lateinit var repository: RoomPantryRepository
+    private lateinit var ingredientMappings: IngredientNameMappingStore
 
     @Before
     fun setUp() {
@@ -27,7 +30,8 @@ class PantryRepositoryTest {
         database = Room.inMemoryDatabaseBuilder(context, PantryDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        repository = RoomPantryRepository(database, context)
+        ingredientMappings = IngredientNameMappingStore(java.io.File(context.cacheDir, "test-ingredient-mappings.properties"))
+        repository = RoomPantryRepository(database, context, ingredientMappings)
     }
 
     @After
@@ -46,12 +50,14 @@ class PantryRepositoryTest {
     }
 
     @Test
-    fun checkedShoppingQuantityAlsoPreventsDuplicateRecipeAddition() = runBlocking {
+    fun checkedShoppingQuantityIsPendingNotActiveCoverage() = runBlocking {
         repository.addShoppingItem(ShoppingEntry("Rice", 200.0, "g"))
         val id = repository.observeShoppingItems().first().single().id
         repository.setShoppingItemChecked(id, true)
-        assertTrue(!repository.ensureShoppingAmount(ShoppingEntry("Rice", 150.0, "g")))
-        assertEquals(1, repository.observeShoppingItems().first().size)
+        assertTrue(repository.ensureShoppingAmount(ShoppingEntry("Rice", 150.0, "g")))
+        val rows = repository.observeShoppingItems().first()
+        assertEquals(2, rows.size)
+        assertEquals(1, rows.count { !it.isChecked })
     }
 
     @Test
@@ -61,6 +67,22 @@ class PantryRepositoryTest {
         repository.addShoppingItem(ShoppingEntry("bell pepper", 1.0, "pcs"))
         assertTrue(repository.ensureShoppingAmount(ShoppingEntry("black pepper", 1.0, "pcs")))
         assertEquals(3, repository.observeShoppingItems().first().size)
+    }
+
+    @Test
+    fun confirmedNameMappingIsUsedForShoppingDeduplication() = runBlocking {
+        ingredientMappings.put(IngredientNameMapping("scallions", "spring onion"))
+        repository.addShoppingItem(ShoppingEntry("scallion", 2.0, "pcs"))
+        assertTrue(!repository.ensureShoppingAmount(ShoppingEntry("spring onions", 1.0, "pcs")))
+        assertEquals(1, repository.observeShoppingItems().first().size)
+    }
+
+    @Test
+    fun cheddarCanCoverGenericCheeseButGenericCheeseDoesNotCoverCheddar() = runBlocking {
+        repository.addShoppingItem(ShoppingEntry("Cheese", 100.0, "g"))
+        assertTrue(repository.ensureShoppingAmount(ShoppingEntry("Cheddar", 50.0, "g")))
+        assertTrue(!repository.ensureShoppingAmount(ShoppingEntry("Cheese", 50.0, "g")))
+        assertEquals(2, repository.observeShoppingItems().first().size)
     }
 
     @Test

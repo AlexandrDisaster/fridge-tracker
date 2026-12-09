@@ -1,6 +1,7 @@
 package com.alexandrdisaster.fridgetracker.recipes.assessment
 
 import com.alexandrdisaster.fridgetracker.core.GroceryItem
+import com.alexandrdisaster.fridgetracker.core.IngredientNameMapping
 import com.alexandrdisaster.fridgetracker.recipes.Recipe
 import com.alexandrdisaster.fridgetracker.recipes.RecipeMatcher
 import com.alexandrdisaster.fridgetracker.recipes.IngredientStatus
@@ -23,10 +24,11 @@ object UseSoonRanking {
         today: LocalDate,
         horizonDays: Int = 3,
         staples: StapleAssumptions = StapleAssumptions(),
+        mappings: List<IngredientNameMapping> = emptyList(),
     ): List<UseSoonRecipeScore> {
         require(horizonDays >= 0)
         return recipes.map { recipe ->
-            val match = RecipeMatcher.match(recipe, pantry, today, staples, horizonDays.toLong())
+            val match = RecipeMatcher.match(recipe, pantry, today, staples, horizonDays.toLong(), mappings)
             val used = match.ingredients.filter { it.status == IngredientStatus.PRESENT && it.usesNearExpiry }
             UseSoonRecipeScore(
                 recipe,

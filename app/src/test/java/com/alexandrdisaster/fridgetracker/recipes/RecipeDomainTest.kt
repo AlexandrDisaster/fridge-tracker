@@ -31,10 +31,21 @@ class RecipeDomainTest {
             m.ingredients.map { it.status })
     }
 
-    @Test fun shoppingSkipsQueuedAliasesAndCombinesShortfalls() {
+    @Test fun shoppingAdditionsSubtractOnlyCompatibleActiveQuantities() {
         val m = RecipeMatcher.match(dish("eggs" to "2", "egg" to "3", "tomatoes" to "4"), emptyList(), today)
         val existing = listOf(ShoppingItem("a", "tomato", 1.0, "pcs"), ShoppingItem("b", "egg", 2.0, "pcs", true))
-        assertEquals(listOf(ShoppingEntry("eggs", 5.0, "pcs")), RecipeMatcher.shoppingAdditions(m, existing))
+        assertEquals(listOf(ShoppingEntry("eggs", 5.0, "pcs"), ShoppingEntry("tomatoes", 3.0, "pcs")),
+            RecipeMatcher.shoppingAdditions(m, existing))
+    }
+
+    @Test fun recipeAllocationAndShoppingDedupUseTheSameUserMapping() {
+        val mappings = listOf(IngredientNameMapping("scallions", "spring onion"))
+        val recipe = dish("spring onion" to "3 pcs", "scallion" to "2 pcs")
+        val match = RecipeMatcher.match(recipe, listOf(food("scallions", 3.0, "pcs", 4)), today, mappings = mappings)
+        assertEquals(listOf(IngredientStatus.PRESENT, IngredientStatus.MISSING), match.ingredients.map { it.status })
+        val additions = RecipeMatcher.shoppingAdditions(match,
+            listOf(ShoppingItem("s", "spring onions", 1.0, "pcs")), mappings)
+        assertEquals(listOf(ShoppingEntry("scallion", 1.0, "pcs")), additions)
     }
 
     @Test fun rankingPrefersCoverageThenNearExpiry() {

@@ -29,7 +29,7 @@ class RecipeFactsStore(private val directory: File) {
             Fact(Equipment(name, requirement), Provenance.USER_ENTERED, evidence)
         }
         return RecipeFacts(
-            prep = time("prep"), cook = time("cook"), total = time("total"), equipment = equipment,
+            prep = time("prep"), cook = time("cook"), rest = time("rest"), total = time("total"), equipment = equipment,
             timingOverride = p.getProperty("timing.override") == "true",
             equipmentOverride = p.getProperty("equipment.override") == "true",
         )
@@ -46,7 +46,7 @@ class RecipeFactsStore(private val directory: File) {
                 fact.evidence?.let { evidence -> p.setProperty("$name.evidence", evidence) }
             }
         }
-        time("prep", facts.prep); time("cook", facts.cook); time("total", facts.total)
+        time("prep", facts.prep); time("cook", facts.cook); time("rest", facts.rest); time("total", facts.total)
         p.setProperty("timing.override", facts.timingOverride.toString())
         p.setProperty("equipment.override", facts.equipmentOverride.toString())
         p.setProperty("equipment.count", facts.equipment.size.toString())

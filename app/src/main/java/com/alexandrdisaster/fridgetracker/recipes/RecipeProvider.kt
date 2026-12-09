@@ -1,6 +1,11 @@
 package com.alexandrdisaster.fridgetracker.recipes
 
-data class RecipeSummary(val id: String, val name: String, val thumbnailUrl: String? = null)
+data class RecipeSummary(
+    val id: String,
+    val name: String,
+    val thumbnailUrl: String? = null,
+    val providerId: String? = null,
+)
 
 data class RecipeIngredient(val name: String, val measure: String? = null)
 
@@ -13,6 +18,8 @@ data class Recipe(
     val category: String? = null,
     val area: String? = null,
     val sourceUrl: String? = null,
+    val providerId: String? = null,
+    val attribution: String? = null,
 )
 
 /** No matches return an empty list (or null for an ID). Request/format failures throw IOException. */

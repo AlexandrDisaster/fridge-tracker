@@ -14,6 +14,14 @@ An offline Android pantry and shopping-list app built with Kotlin, Jetpack Compo
 
 Version 1.1.0 is published. Download the signed APK from the release linked above; it uses the same release signing key as v1.0.0 for in-place updates.
 
+## Phase 1 recipe foundations (feature branch; not released)
+
+The current Phase 1 integration branch adds curated ingredient identity matching with locally stored user-confirmed mappings; provider search-name mappings remain separate. Pantry matching uses compatible quantities without reusing the same stock for multiple requirements, excludes checked shopping entries pending fridge transfer, and labels unknown quantities or incompatible units as uncertain. Cheddar can satisfy generic cheese, but not the reverse; fuzzy substring matching is not used.
+
+Recipe metadata extraction keeps prep, cook, rest/marinate and explicit total separate, preserves evidence/provenance, and records step-level durations and appliance settings. Missing values stay unknown; step durations are not summed. User edits to timing/equipment are stored separately from extracted facts. Kitchen equipment selection, preferred appliance ranking and strict equipment filtering are local settings; unknown equipment is not treated as verified compatible. TheMealDB and personal recipes remain supported.
+
+Ingredient synonyms and cooking settings are deliberately curated and not exhaustive. A possible substitute or low-confidence identity needs user confirmation; equipment parsing is rule-based and may report unknown requirements. No alternate cooking method, missing timing, or estimated total is invented. These changes are unreleased until an integration PR is reviewed and a future release is published.
+
 ## Install on your phone
 
 1. Open the release link on your Android phone and download `fridge-tracker-v1.1.0.apk` from **Assets** (not the source-code ZIP).

@@ -18,7 +18,7 @@ data class RecipeDraft(
         require(instructions.isNotBlank()) { "Enter preparation instructions" }
         return Recipe(id, name.trim(), ingredients.map {
             RecipeIngredient(it.name.trim(), it.measure?.trim()?.ifEmpty { null })
-        }, instructions.trim())
+        }, instructions.trim(), providerId = id, attribution = "Personal recipe")
     }
 
     companion object {
