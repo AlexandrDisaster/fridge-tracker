@@ -30,6 +30,15 @@ import java.util.Locale
 
 internal enum class RecipeMode { Discover, Favorites, Personal }
 
+private data class RecipeMatchCacheKey(
+    val recipeId: String,
+    val pantry: List<GroceryItem>,
+    val today: LocalDate,
+    val staples: Set<String>,
+    val mappings: List<IngredientNameMapping>,
+    val horizonDays: Long,
+)
+
 internal class RecipesViewModel(
     private val provider: RecipeProvider,
     private val store: PersonalRecipeStore,
@@ -37,6 +46,8 @@ internal class RecipesViewModel(
     private val favouritesStore: RecipeFavoritesStore,
     private val stapleStore: StapleAssumptionsStore,
     private val factsStore: RecipeFactsStore,
+    private val ingredientMappingStore: IngredientNameMappingStore,
+    private val kitchenSettingsStore: RecipeKitchenSettingsStore,
 ) : ViewModel() {
     var mode by mutableStateOf(RecipeMode.Discover)
         private set
@@ -52,6 +63,12 @@ internal class RecipesViewModel(
     var detail by mutableStateOf<Recipe?>(null)
     var userFacts by mutableStateOf<RecipeFacts?>(null)
         private set
+    var savedFacts by mutableStateOf<Map<String, RecipeFacts?>>(emptyMap())
+        private set
+    var extractedFactsById by mutableStateOf<Map<String, RecipeFacts>>(emptyMap())
+        private set
+    private var recipeMatches by mutableStateOf<Map<RecipeMatchCacheKey, RecipeMatch>>(emptyMap())
+    private val computingMatches = mutableSetOf<RecipeMatchCacheKey>()
     var loading by mutableStateOf(false)
         private set
     var useSoonLoading by mutableStateOf(false)
@@ -69,6 +86,12 @@ internal class RecipesViewModel(
     var useSoonDays by mutableStateOf(3)
     var assumedStaples by mutableStateOf(StapleAssumptionsStore.DEFAULT)
         private set
+    var ingredientMappings by mutableStateOf(emptyList<IngredientNameMapping>())
+        private set
+    var providerSearchMappings by mutableStateOf(emptyList<ProviderIngredientSearchMapping>())
+        private set
+    var kitchenSettings by mutableStateOf(RecipeKitchenSettings())
+        private set
     private var request: Job? = null
     private var soonRequest: Job? = null
     private val shoppingLock = Mutex()
@@ -81,6 +104,9 @@ internal class RecipesViewModel(
         personal = withContext(Dispatchers.IO) { store.list() }
         favourites = withContext(Dispatchers.IO) { favouritesStore.list() }
         assumedStaples = withContext(Dispatchers.IO) { stapleStore.load() }
+        ingredientMappings = withContext(Dispatchers.IO) { ingredientMappingStore.mappings() }
+        providerSearchMappings = withContext(Dispatchers.IO) { ingredientMappingStore.providerSearchMappings() }
+        kitchenSettings = withContext(Dispatchers.IO) { kitchenSettingsStore.load() }
     }
 
     fun setStapleAssumed(name: String, enabled: Boolean) {
@@ -91,6 +117,74 @@ internal class RecipesViewModel(
             catch (e: Exception) { localMessage = "Could not save pantry staple settings." }
         }
     }
+
+    fun saveIngredientMapping(alias: String, canonical: String) {
+        if (alias.isBlank() || canonical.isBlank()) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    ingredientMappingStore.put(IngredientNameMapping(alias.trim(), canonical.trim()))
+                }
+                ingredientMappings = withContext(Dispatchers.IO) { ingredientMappingStore.mappings() }
+                providerSearchMappings = withContext(Dispatchers.IO) { ingredientMappingStore.providerSearchMappings() }
+            } catch (e: Exception) { localMessage = "Could not save ingredient mapping." }
+        }
+    }
+
+    fun removeIngredientMapping(alias: String) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { ingredientMappingStore.remove(alias) }
+                ingredientMappings = withContext(Dispatchers.IO) { ingredientMappingStore.mappings() }
+            } catch (e: Exception) { localMessage = "Could not remove ingredient mapping." }
+        }
+    }
+
+    fun saveProviderSearchMapping(ingredientName: String, providerTerm: String) {
+        if (ingredientName.isBlank() || providerTerm.isBlank()) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    ingredientMappingStore.putProviderSearch(ProviderIngredientSearchMapping(ingredientName.trim(), providerTerm.trim()))
+                }
+                providerSearchMappings = withContext(Dispatchers.IO) { ingredientMappingStore.providerSearchMappings() }
+            } catch (e: Exception) { localMessage = "Could not save provider search term." }
+        }
+    }
+
+    fun removeProviderSearchMapping(ingredientName: String) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { ingredientMappingStore.removeProviderSearch(ingredientName) }
+                providerSearchMappings = withContext(Dispatchers.IO) { ingredientMappingStore.providerSearchMappings() }
+            } catch (e: Exception) { localMessage = "Could not remove provider search term." }
+        }
+    }
+
+    fun setOwnedEquipment(name: String, enabled: Boolean) {
+        val owned = kitchenSettings.ownedEquipment.toMutableSet()
+        if (enabled) owned += name else owned -= name
+        saveKitchenSettings(kitchenSettings.copy(ownedEquipment = owned))
+    }
+
+    fun setOnlyEquipmentOwned(enabled: Boolean) =
+        saveKitchenSettings(kitchenSettings.copy(onlyEquipmentOwned = enabled))
+
+    fun setPreferredAppliance(name: String) =
+        saveKitchenSettings(kitchenSettings.copy(preferredAppliance = name))
+
+    private fun saveKitchenSettings(updated: RecipeKitchenSettings) {
+        kitchenSettings = updated
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { kitchenSettingsStore.save(updated) } }
+            catch (e: Exception) { localMessage = "Could not save kitchen equipment settings." }
+        }
+    }
+
+    fun providerSearchTerm(ingredientName: String): String =
+        providerSearchMappings.firstOrNull {
+            IngredientResolver.resolve(ingredientName, it.ingredientName, ingredientMappings).satisfiesRequirement
+        }?.providerTerm ?: ingredientName
 
     fun switch(to: RecipeMode) {
         request?.cancel()
@@ -153,7 +247,8 @@ internal class RecipesViewModel(
         val personalCandidates = if (relevant.isEmpty()) emptyList() else personal
         val remoteDetails = try {
             if (relevant.isEmpty()) emptyList() else {
-                val seeds = relevant.map { it.name.trim() }.distinctBy { it.lowercase(Locale.ROOT) }.take(3)
+                val seeds = relevant.map { providerSearchTerm(it.name).trim() }
+                    .distinctBy { it.lowercase(Locale.ROOT) }.take(3)
                 coroutineScope {
                     val summaries = seeds.map { seed -> async { provider.searchByIngredient(seed).take(6) } }.awaitAll()
                         .flatten().distinctBy { it.id }.take(12)
@@ -169,10 +264,12 @@ internal class RecipesViewModel(
             emptyList()
         }
         val details = (remoteDetails + personalCandidates).distinctBy { it.id }
-        return if (useSoonOnly) {
-            UseSoonRanking.rank(details, stock, today, horizon, StapleAssumptions(assumedStaples)).map { it.recipe }
-        } else {
-            RecipeMatcher.rank(details, stock, today, StapleAssumptions(assumedStaples), horizon.toLong()).map { it.recipe }
+        return withContext(Dispatchers.Default) {
+            if (useSoonOnly) {
+                UseSoonRanking.rank(details, stock, today, horizon, StapleAssumptions(assumedStaples), ingredientMappings).map { it.recipe }
+            } else {
+                RecipeMatcher.rank(details, stock, today, StapleAssumptions(assumedStaples), horizon.toLong(), ingredientMappings).map { it.recipe }
+            }
         }
     }
 
@@ -188,12 +285,54 @@ internal class RecipesViewModel(
         }
     }
 
+    fun loadFactsFor(recipe: Recipe) {
+        if (extractedFactsById.containsKey(recipe.id)) return
+        viewModelScope.launch {
+            try {
+                val extracted = withContext(Dispatchers.Default) { recipeFacts(recipe) }
+                val loaded = withContext(Dispatchers.IO) { factsStore.load(recipe.id) }
+                extractedFactsById = extractedFactsById + (recipe.id to extracted)
+                savedFacts = savedFacts + (recipe.id to loaded)
+                if (detail?.id == recipe.id) userFacts = loaded
+            } catch (_: Exception) {
+                extractedFactsById = extractedFactsById + (recipe.id to RecipeFacts())
+                savedFacts = savedFacts + (recipe.id to null)
+                if (detail?.id == recipe.id) userFacts = null
+                localMessage = "Could not load saved recipe corrections."
+            }
+        }
+    }
+
+    fun factsFor(recipe: Recipe): RecipeFacts =
+        mergeRecipeFacts(extractedFactsById[recipe.id] ?: RecipeFacts(),
+            savedFacts[recipe.id] ?: if (detail?.id == recipe.id) userFacts else null)
+
+    private fun matchKey(recipe: Recipe, pantry: List<GroceryItem>, today: LocalDate, horizonDays: Long) =
+        RecipeMatchCacheKey(recipe.id, pantry, today, assumedStaples, ingredientMappings, horizonDays)
+
+    fun loadRecipeMatch(recipe: Recipe, pantry: List<GroceryItem>, today: LocalDate, horizonDays: Long = 3) {
+        val key = matchKey(recipe, pantry, today, horizonDays)
+        if (recipeMatches.containsKey(key) || !computingMatches.add(key)) return
+        viewModelScope.launch {
+            try {
+                val match = withContext(Dispatchers.Default) {
+                    RecipeMatcher.match(recipe, pantry, today, StapleAssumptions(assumedStaples),
+                        horizonDays, ingredientMappings)
+                }
+                recipeMatches = recipeMatches + (key to match)
+            } finally {
+                computingMatches.remove(key)
+            }
+        }
+    }
+
+    fun matchFor(recipe: Recipe, pantry: List<GroceryItem>, today: LocalDate, horizonDays: Long = 3) =
+        recipeMatches[matchKey(recipe, pantry, today, horizonDays)]
+
     fun openRecipe(recipe: Recipe) {
         detail = recipe
-        userFacts = null
-        viewModelScope.launch {
-            userFacts = withContext(Dispatchers.IO) { factsStore.load(recipe.id) }
-        }
+        userFacts = savedFacts[recipe.id]
+        loadFactsFor(recipe)
     }
 
     fun saveFacts(recipeId: String, facts: RecipeFacts) {
@@ -201,6 +340,7 @@ internal class RecipesViewModel(
             try {
                 withContext(Dispatchers.IO) { factsStore.save(recipeId, facts) }
                 userFacts = withContext(Dispatchers.IO) { factsStore.load(recipeId) }
+                savedFacts = savedFacts + (recipeId to userFacts)
                 localMessage = "Recipe metadata saved."
             } catch (e: Exception) { localMessage = "Could not save recipe metadata." }
         }
@@ -215,6 +355,7 @@ internal class RecipesViewModel(
 
     fun delete(id: String) = local {
         withContext(Dispatchers.IO) { store.delete(id); factsStore.delete(id) }
+        savedFacts = savedFacts - id
         refresh()
         detail = null
     }
@@ -245,19 +386,26 @@ internal class RecipesViewModel(
             try {
                 detail = if (favourite.provider == "personal") {
                     personal.firstOrNull { it.id == favourite.id }
-                        ?: Recipe(favourite.id, favourite.name, emptyList())
+                        ?: Recipe(favourite.id, favourite.name, emptyList(),
+                            providerId = favourite.id, attribution = "Personal recipe")
                 } else {
                     provider.getDetails(favourite.id)
-                        ?: Recipe(favourite.id, favourite.name, emptyList(), thumbnailUrl = favourite.thumbnailUrl)
+                        ?: Recipe(favourite.id, favourite.name, emptyList(), thumbnailUrl = favourite.thumbnailUrl,
+                            providerId = favourite.id, attribution = "TheMealDB")
                 }
                 userFacts = withContext(Dispatchers.IO) { factsStore.load(favourite.id) }
+                savedFacts = savedFacts + (favourite.id to userFacts)
+                detail?.let { selected ->
+                    extractedFactsById = extractedFactsById + (selected.id to withContext(Dispatchers.Default) { recipeFacts(selected) })
+                }
                 if (detail?.ingredients.isNullOrEmpty()) {
                     localMessage = "Saved favourite; full recipe details are currently unavailable."
                 } else localMessage = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                detail = Recipe(favourite.id, favourite.name, emptyList(), thumbnailUrl = favourite.thumbnailUrl)
+                detail = Recipe(favourite.id, favourite.name, emptyList(), thumbnailUrl = favourite.thumbnailUrl,
+                    providerId = favourite.id, attribution = if (favourite.provider == "personal") "Personal recipe" else "TheMealDB")
                 localMessage = "Saved favourite; full recipe details could not be loaded offline."
             } finally {
                 if (isActive) loading = false
@@ -290,7 +438,8 @@ internal class RecipesViewModel(
                     var added = 0
                     var needsConfirmation = false
                     for (ingredient in picked) {
-                        val assessed = PantryRecipeAssessment.assess(ingredient, currentPantry, staples = StapleAssumptions(assumedStaples))
+                        val assessed = PantryRecipeAssessment.assess(ingredient, currentPantry,
+                            staples = StapleAssumptions(assumedStaples), mappings = ingredientMappings)
                         if (assessed.status == IngredientQuantityStatus.ASSUMED_STAPLE ||
                             assessed.status == IngredientQuantityStatus.SUFFICIENT) continue
                         val missing = assessed.shortfall

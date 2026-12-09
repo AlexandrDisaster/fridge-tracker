@@ -4,9 +4,11 @@ import com.alexandrdisaster.fridgetracker.ui.RecipesViewModel
 import com.alexandrdisaster.fridgetracker.recipes.PersonalRecipeStore
 import com.alexandrdisaster.fridgetracker.recipes.RecipeFavoritesStore
 import com.alexandrdisaster.fridgetracker.core.ProductRestockThresholdStore
+import com.alexandrdisaster.fridgetracker.core.IngredientNameMappingStore
 import com.alexandrdisaster.fridgetracker.recipes.TheMealDbProvider
 import com.alexandrdisaster.fridgetracker.recipes.assessment.StapleAssumptionsStore
 import com.alexandrdisaster.fridgetracker.recipes.metadata.RecipeFactsStore
+import com.alexandrdisaster.fridgetracker.recipes.metadata.RecipeKitchenSettingsStore
 import java.io.File
 import android.Manifest
 import android.content.pm.PackageManager
@@ -39,13 +41,15 @@ class MainActivity : ComponentActivity() {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        val repository = RoomPantryRepository(applicationContext)
+        val ingredientMappings = IngredientNameMappingStore(File(filesDir, "ingredient-mappings.properties"))
+        val kitchenSettings = RecipeKitchenSettingsStore(File(filesDir, "recipe-kitchen.properties"))
+        val repository = RoomPantryRepository(applicationContext, ingredientMappings)
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
                 when (modelClass) {
                     GroceryViewModel::class.java -> GroceryViewModel(repository, ProductRestockThresholdStore(File(filesDir, "restock-thresholds.properties")))
-                    RecipesViewModel::class.java -> RecipesViewModel(TheMealDbProvider(), PersonalRecipeStore(File(filesDir, "recipes")), repository, RecipeFavoritesStore(File(filesDir, "recipe-favourites.properties")), StapleAssumptionsStore(File(filesDir, "recipe-staples.properties")), RecipeFactsStore(File(filesDir, "recipe-facts")))
+                    RecipesViewModel::class.java -> RecipesViewModel(TheMealDbProvider(), PersonalRecipeStore(File(filesDir, "recipes")), repository, RecipeFavoritesStore(File(filesDir, "recipe-favourites.properties")), StapleAssumptionsStore(File(filesDir, "recipe-staples.properties")), RecipeFactsStore(File(filesDir, "recipe-facts")), ingredientMappings, kitchenSettings)
                     else -> error("Unknown ViewModel: $modelClass")
                 } as T
         }

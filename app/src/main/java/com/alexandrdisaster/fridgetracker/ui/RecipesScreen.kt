@@ -29,6 +29,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.alexandrdisaster.fridgetracker.core.GroceryItem
+import com.alexandrdisaster.fridgetracker.core.IngredientNameMapping
+import com.alexandrdisaster.fridgetracker.core.IngredientResolver
 import com.alexandrdisaster.fridgetracker.core.ShoppingItem
 import com.alexandrdisaster.fridgetracker.recipes.*
 import com.alexandrdisaster.fridgetracker.recipes.assessment.*
@@ -52,13 +54,19 @@ internal fun RecipesScreen(vm: RecipesViewModel, pantry: PantryUiState, modifier
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(pantry.groceries, today, vm.useSoonDays, vm.personal) { vm.refreshUseSoon(pantry.groceries, today) }
+    LaunchedEffect(vm.results) {
+        vm.results.forEach { recipe ->
+            vm.loadFactsFor(recipe)
+            vm.loadRecipeMatch(recipe, pantry.groceries, today)
+        }
+    }
     BackHandler(editor || detail != null) { if (!vm.saving) { if (editor) editor = false else vm.detail = null } }
 
     Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         vm.localMessage?.let { TextButton(onClick = { vm.localMessage = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("$it  ·  Dismiss") } }
         when {
             editor -> RecipeEditor(detail, vm.saving, { editor = false }) { vm.save(it, detail?.id) { editor = false } }
-            detail != null -> RecipeDetail(detail, pantry.groceries, pantry.shoppingItems, vm) { editor = true }
+            detail != null -> RecipeDetail(detail, pantry.groceries, pantry.shoppingItems, today, vm) { editor = true }
             else -> {
                 Text("Recipes", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 8.dp))
                 TabRow(selectedTabIndex = vm.mode.ordinal) {
@@ -86,6 +94,8 @@ private fun Discover(vm: RecipesViewModel, groceries: List<GroceryItem>, today: 
     var menu by remember { mutableStateOf("") }
     var showMore by rememberSaveable { mutableStateOf(false) }
     var showStaples by rememberSaveable { mutableStateOf(false) }
+    var showKitchen by rememberSaveable { mutableStateOf(false) }
+    var showMappings by rememberSaveable { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 80.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -110,6 +120,10 @@ private fun Discover(vm: RecipesViewModel, groceries: List<GroceryItem>, today: 
                         TextButton(onClick = { showMore = !showMore }) { Text(if (showMore) "Less" else "More") }
                     }
                     Text("Recommendation horizon: ${vm.useSoonDays} days")
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { showKitchen = true }) { Text("My kitchen") }
+                        TextButton(onClick = { showMappings = true }) { Text("Ingredient mappings") }
+                    }
                     TextButton(onClick = { showStaples = true }) { Text("Edit assumed pantry staples") }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf(1, 3, 5, 7).forEach { days ->
@@ -137,21 +151,29 @@ private fun Discover(vm: RecipesViewModel, groceries: List<GroceryItem>, today: 
             Text("Browse recipes", style = MaterialTheme.typography.titleLarge)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 FilterMenu("Sort", sort, menu == "sort", { menu = if (menu == "sort") "" else "sort" },
-                    listOf("Best fridge match", "Use soon-expiring", "Quickest", "Quick & easy")) { sort = it; menu = "" }
-                FilterMenu("Equipment", equipment, menu == "equip", { menu = if (menu == "equip") "" else "equip" },
-                    listOf("Any equipment", "Uses air fryer", "Requires only air fryer", "Uses oven", "Hob", "Microwave", "Blender", "No-cook", "Unknown")) { equipment = it; menu = "" }
+                    listOf("Best fridge match", "Use soon-expiring", "Fastest known time", "Preferred appliance", "Quick & easy")) { sort = it; menu = "" }
                 FilterMenu("Time", durationName(duration), menu == "time", { menu = if (menu == "time") "" else "time" },
                     listOf("Any time", "Up to 15 min", "Up to 30 min", "Up to 60 min", "Include estimates")) {
                     duration = listOf("Any time", "Up to 15 min", "Up to 30 min", "Up to 60 min", "Include estimates").indexOf(it); menu = ""
                 }
             }
-            Text("Equipment results rely on explicit recipe text; they do not confirm what your own appliances can make.",
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("Any equipment", "Air fryer", "Air fryer only", "Oven", "Hob", "Microwave", "Blender", "No-cook", "Unknown").forEach { option ->
+                    FilterChip(selected = equipment == option, onClick = { equipment = option }, label = { Text(option) })
+                }
+                FilterChip(selected = vm.kitchenSettings.onlyEquipmentOwned,
+                    onClick = { vm.setOnlyEquipmentOwned(!vm.kitchenSettings.onlyEquipmentOwned) },
+                    label = { Text("Only equipment I own") })
+            }
+            Text("Filters use stated equipment only; they do not infer alternative cooking methods.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             vm.networkError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (vm.searched && !vm.loading && vm.networkError == null && vm.results.isEmpty()) Text("No matches. Try another search.")
         }
-        items(sortRecipes(vm.results, groceries, today, sort, equipment, duration, vm.assumedStaples), key = { "r-${it.id}" }) { recipe ->
+        items(sortRecipes(vm.results, groceries, today, sort, equipment, duration, vm.assumedStaples,
+            vm.ingredientMappings, vm.kitchenSettings, vm.extractedFactsById, vm.savedFacts,
+            { vm.matchFor(it, groceries, today) }), key = { "r-${it.id}" }) { recipe ->
             RecipeCard(recipe, groceries, today, vm, quickEasy = sort == "Quick & easy")
         }
     }
@@ -171,6 +193,8 @@ private fun Discover(vm: RecipesViewModel, groceries: List<GroceryItem>, today: 
         },
         confirmButton = { TextButton(onClick = { showStaples = false }) { Text("Done") } },
     )
+    if (showKitchen) KitchenSettingsDialog(vm) { showKitchen = false }
+    if (showMappings) IngredientMappingsDialog(vm) { showMappings = false }
     }
 }
 
@@ -182,6 +206,74 @@ private fun FilterMenu(label: String, value: String, expanded: Boolean, click: (
             choices.forEach { choice -> DropdownMenuItem(text = { Text(choice) }, onClick = { select(choice) }) }
         }
     }
+}
+
+@Composable
+private fun KitchenSettingsDialog(vm: RecipesViewModel, onDismiss: () -> Unit) {
+    var preferred by rememberSaveable { mutableStateOf(vm.kitchenSettings.preferredAppliance) }
+    val choices = listOf("Oven", "Air fryer", "Hob / pan", "Microwave", "Blender", "Food processor", "Slow cooker", "Pressure cooker")
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("My kitchen equipment") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                choices.forEach { item ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(item in vm.kitchenSettings.ownedEquipment,
+                            { vm.setOwnedEquipment(item, it) })
+                        Text(item)
+                    }
+                }
+                OutlinedTextField(preferred, { preferred = it }, label = { Text("Preferred appliance") },
+                    supportingText = { Text("Used for ranking only; it does not imply a valid substitution.") })
+            }
+        },
+        confirmButton = { TextButton(onClick = { vm.setPreferredAppliance(preferred); onDismiss() }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun IngredientMappingsDialog(vm: RecipesViewModel, onDismiss: () -> Unit) {
+    var alias by rememberSaveable { mutableStateOf("") }
+    var canonical by rememberSaveable { mutableStateOf("") }
+    var localIngredient by rememberSaveable { mutableStateOf("") }
+    var providerTerm by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ingredient mappings") },
+        text = {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Mappings are stored only on this device. Confirm an alias only when you consider the ingredients equivalent.")
+                OutlinedTextField(alias, { alias = it }, label = { Text("Ingredient alias") }, singleLine = true)
+                OutlinedTextField(canonical, { canonical = it }, label = { Text("Canonical ingredient") }, singleLine = true)
+                TextButton(enabled = alias.isNotBlank() && canonical.isNotBlank(), onClick = {
+                    vm.saveIngredientMapping(alias, canonical); alias = ""; canonical = ""
+                }) { Text("Save ingredient mapping") }
+                vm.ingredientMappings.forEach { mapping ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${mapping.alias} → ${mapping.canonical}", Modifier.weight(1f))
+                        TextButton(onClick = { vm.removeIngredientMapping(mapping.alias) }) { Text("Remove") }
+                    }
+                }
+                HorizontalDivider()
+                Text("Provider search terms are separate from ingredient identity.")
+                OutlinedTextField(localIngredient, { localIngredient = it }, label = { Text("Local ingredient name") }, singleLine = true)
+                OutlinedTextField(providerTerm, { providerTerm = it }, label = { Text("TheMealDB search name") }, singleLine = true)
+                TextButton(enabled = localIngredient.isNotBlank() && providerTerm.isNotBlank(), onClick = {
+                    vm.saveProviderSearchMapping(localIngredient, providerTerm); localIngredient = ""; providerTerm = ""
+                }) { Text("Save provider search name") }
+                vm.providerSearchMappings.forEach { mapping ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${mapping.ingredientName} → ${mapping.providerTerm}", Modifier.weight(1f))
+                        TextButton(onClick = { vm.removeProviderSearchMapping(mapping.ingredientName) }) { Text("Remove") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
 }
 
 @Composable
@@ -230,7 +322,12 @@ private fun RecipeCard(
     recipe: Recipe, groceries: List<GroceryItem>, today: LocalDate, vm: RecipesViewModel,
     soon: Boolean = false, personalEditor: ((Recipe) -> Unit)? = null, quickEasy: Boolean = false,
 ) {
-    val assessments = remember(recipe, groceries, today) { recipe.ingredients.map { PantryRecipeAssessment.assess(it, groceries, today, StapleAssumptions(vm.assumedStaples)) } }
+    LaunchedEffect(recipe, groceries, today, vm.assumedStaples, vm.ingredientMappings) {
+        vm.loadFactsFor(recipe)
+        vm.loadRecipeMatch(recipe, groceries, today)
+    }
+    val recipeMatch = vm.matchFor(recipe, groceries, today)
+    val assessments = recipeMatch?.ingredients?.mapNotNull { it.assessment }.orEmpty()
     Card(onClick = { vm.openRecipe(recipe) }, modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column {
@@ -249,15 +346,19 @@ private fun RecipeCard(
             }
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(recipe.name, style = MaterialTheme.typography.titleLarge)
-                Text(recommendationReason(recipe, groceries, today, soon, vm.assumedStaples, vm.useSoonDays), color = MaterialTheme.colorScheme.primary)
-                Text("${assessments.count { it.status == IngredientQuantityStatus.SUFFICIENT }} measured · ${assessments.count { it.status == IngredientQuantityStatus.ASSUMED_STAPLE }} staples assumed · ${assessments.count { it.status == IngredientQuantityStatus.MISSING || it.status == IngredientQuantityStatus.SHORT }} missing/short · ${assessments.count { it.status == IngredientQuantityStatus.UNCERTAIN }} uncertain",
+                Text(recommendationReason(recipe, groceries, today, recipeMatch, soon, vm.useSoonDays,
+                    vm.ingredientMappings), color = MaterialTheme.colorScheme.primary)
+                if (recipeMatch == null) Text("Checking pantry match…", style = MaterialTheme.typography.bodySmall)
+                else Text("${assessments.count { it.status == IngredientQuantityStatus.SUFFICIENT }} measured · ${assessments.count { it.status == IngredientQuantityStatus.ASSUMED_STAPLE }} staples assumed · ${assessments.count { it.status == IngredientQuantityStatus.MISSING || it.status == IngredientQuantityStatus.SHORT }} missing/short · ${assessments.count { it.status == IngredientQuantityStatus.UNCERTAIN }} uncertain",
                     style = MaterialTheme.typography.bodySmall)
-                val facts = remember(recipe) { recipeFacts(recipe) }
-                facts.total.value?.let { total -> Text("Total ${total.high.toInt()} min · ${facts.total.provenance.name.lowercase()}", style = MaterialTheme.typography.labelMedium) }
+                val facts = vm.factsFor(recipe)
+                Text(compactTimingSummary(facts), style = MaterialTheme.typography.labelMedium)
                 val equipment = facts.equipment.mapNotNull { fact ->
                     fact.value?.takeIf { it.requirement == Requirement.REQUIRED }?.name
                 }.distinct()
+                val uncertainEquipment = facts.equipment.any { it.value?.requirement == Requirement.UNKNOWN }
                 if (equipment.isNotEmpty()) Text("Requires ${equipment.joinToString()}", style = MaterialTheme.typography.labelMedium)
+                if (uncertainEquipment || facts.equipment.isEmpty()) Text("Equipment uncertain", style = MaterialTheme.typography.labelSmall)
                 if (quickEasy) Text("Quick & easy ordering is an estimate, not a verified difficulty rating.", style = MaterialTheme.typography.labelSmall)
             }
         }
@@ -265,19 +366,16 @@ private fun RecipeCard(
 }
 
 @Composable
-private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping: List<ShoppingItem>, vm: RecipesViewModel, onEdit: () -> Unit) {
+private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping: List<ShoppingItem>,
+    today: LocalDate, vm: RecipesViewModel, onEdit: () -> Unit) {
     val context = LocalContext.current
-    val extractedFacts = remember(recipe) { recipeFacts(recipe) }
-    val manualFacts = vm.userFacts
-    val facts = remember(recipe, manualFacts, extractedFacts) {
-        if (manualFacts == null) extractedFacts else extractedFacts.copy(
-            prep = if (manualFacts.timingOverride) manualFacts.prep else extractedFacts.prep,
-            cook = if (manualFacts.timingOverride) manualFacts.cook else extractedFacts.cook,
-            total = if (manualFacts.timingOverride) manualFacts.total else extractedFacts.total,
-            equipment = if (manualFacts.equipmentOverride) manualFacts.equipment else extractedFacts.equipment,
-        )
+    LaunchedEffect(recipe, groceries, today, vm.ingredientMappings, vm.assumedStaples) {
+        vm.loadFactsFor(recipe)
+        vm.loadRecipeMatch(recipe, groceries, today)
     }
-    val match = remember(recipe, groceries) { RecipeMatcher.match(recipe, groceries) }
+    val facts = vm.factsFor(recipe)
+    val manualFacts = vm.userFacts
+    val match = vm.matchFor(recipe, groceries, today)
     var selected by remember(recipe.id) { mutableStateOf(emptySet<Int>()) }
     var confirmDelete by remember { mutableStateOf(false) }
     var amountIngredient by remember { mutableStateOf<RecipeIngredient?>(null) }
@@ -288,6 +386,7 @@ private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping:
     var optionalEquipment by remember(recipe.id, vm.userFacts) { mutableStateOf(facts.equipment.filter { it.value?.requirement == Requirement.OPTIONAL }.joinToString { it.value!!.name }) }
     var prepMinutes by remember(recipe.id, vm.userFacts) { mutableStateOf(facts.prep.value?.high?.toString().orEmpty()) }
     var cookMinutes by remember(recipe.id, vm.userFacts) { mutableStateOf(facts.cook.value?.high?.toString().orEmpty()) }
+    var restMinutes by remember(recipe.id, vm.userFacts) { mutableStateOf(facts.rest.value?.high?.toString().orEmpty()) }
     var totalMinutes by remember(recipe.id, vm.userFacts) { mutableStateOf(facts.total.value?.high?.toString().orEmpty()) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = { vm.detail = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("‹ Back to recipes") }
@@ -296,7 +395,7 @@ private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping:
             Text(recipe.name, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
             IconButton(onClick = { vm.toggleFavourite(recipe) }) { Text(if (vm.isFavourite(recipe)) "♥" else "♡", color = MaterialTheme.colorScheme.secondary) }
         }
-        Text(if (recipe.id.startsWith("personal:")) "Your recipe" else "Recipe data and image attribution: TheMealDB")
+        Text(recipe.attribution ?: if (recipe.id.startsWith("personal:")) "Your recipe" else "Recipe data and image attribution: TheMealDB")
         if (!recipe.id.startsWith("personal:")) recipe.sourceUrl?.let { source ->
             TextButton(onClick = { runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(source))) } }) {
                 Text("Open original source")
@@ -305,26 +404,60 @@ private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping:
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
             Column(Modifier.padding(12.dp)) {
                 Text("Cooking times", style = MaterialTheme.typography.titleMedium)
-                Text(timeFactLabel("Prep", facts.prep))
-                Text(timeFactLabel("Cook", facts.cook))
-                Text(timeFactLabel("Total", facts.total))
-                if (facts.total.value == null && facts.stages.isNotEmpty()) {
-                    Text("Step timings (not summed)")
-                    facts.stages.forEach { fact ->
-                        Column {
+                listOf("Prep" to facts.prep, "Cook" to facts.cook, "Rest / marinate" to facts.rest,
+                    "Total" to facts.total).forEach { (label, fact) ->
+                    Text(timeFactLabel(label, fact))
+                    stepTimingEvidence(fact)?.let { Text("Source: $it", style = MaterialTheme.typography.bodySmall) }
+                }
+                val overallEvidence = listOf(facts.prep, facts.cook, facts.rest, facts.total)
+                    .mapNotNull { fact -> fact.value?.let { it to fact.evidence } }
+                val timedSteps = facts.steps.mapIndexedNotNull { index, step ->
+                    val durations = step.durations.filterNot { duration ->
+                        overallEvidence.any { (value, evidence) -> value == duration.value && evidence == step.text }
+                    }
+                    if (durations.isEmpty()) null else index to (step to durations)
+                }
+                if (timedSteps.isNotEmpty()) {
+                    Text("Instruction-step timings (not summed)", style = MaterialTheme.typography.titleSmall)
+                    timedSteps.forEach { (index, entry) ->
+                        val (step, durations) = entry
+                        Text("Step ${index + 1}: ${step.text}")
+                        durations.forEach { fact ->
                             SuggestionChip(onClick = {}, label = { Text(stepTimingLabel(fact)) })
                             stepTimingEvidence(fact)?.let { Text("Source: $it", style = MaterialTheme.typography.bodySmall) }
                         }
                     }
+                } else if (facts.steps.isEmpty() && facts.stages.isNotEmpty()) {
+                    Text("Step timings (not summed)")
+                    facts.stages.forEach { fact ->
+                        SuggestionChip(onClick = {}, label = { Text(stepTimingLabel(fact)) })
+                        stepTimingEvidence(fact)?.let { Text("Source: $it", style = MaterialTheme.typography.bodySmall) }
+                    }
                 }
             }
         }
-        facts.temperatures.forEach { fact ->
-            val t = fact.value ?: return@forEach
-            SuggestionChip(onClick = {}, label = {
-                Text("${t.degrees}°${t.scale} · ${when(t.target) { RecipeTemperatureTarget.APPLIANCE -> "appliance"; RecipeTemperatureTarget.FOOD_INTERNAL -> "food internal"; RecipeTemperatureTarget.UNKNOWN -> "target unclear" }}${t.mode?.let { " · ${it.name.lowercase()}" }.orEmpty()}")
-            })
-            fact.evidence?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        Text("Equipment and settings by step", style = MaterialTheme.typography.titleLarge)
+        val settingSteps = facts.steps.mapIndexedNotNull { index, step ->
+            val equipmentForStep = facts.equipment.filter { it.evidence == step.text }
+            if (step.temperatures.isEmpty() && step.settings.isEmpty() && equipmentForStep.isEmpty()) null
+            else Triple(index, step, equipmentForStep)
+        }
+        if (settingSteps.isEmpty()) Text("Not specified")
+        settingSteps.forEach { (index, step, equipmentForStep) ->
+            Text("Step ${index + 1}: ${step.text}", style = MaterialTheme.typography.titleSmall)
+            if (equipmentForStep.isEmpty()) Text("Equipment: Not specified", style = MaterialTheme.typography.bodySmall)
+            equipmentForStep.forEach { fact -> fact.value?.let { Text("${it.name}: ${it.requirement.name.lowercase()} · ${fact.provenance.name.lowercase()}") } }
+            if (step.temperatures.isEmpty()) Text("Temperature: Not specified", style = MaterialTheme.typography.bodySmall)
+            step.temperatures.forEach { fact ->
+                val t = fact.value ?: return@forEach
+                Text("${t.degrees}°${t.scale} · ${when(t.target) { RecipeTemperatureTarget.APPLIANCE -> "appliance"; RecipeTemperatureTarget.FOOD_INTERNAL -> "food internal"; RecipeTemperatureTarget.UNKNOWN -> "target unclear" }}${t.mode?.let { " · ${it.name.lowercase()}" }.orEmpty()} · ${fact.provenance.name.lowercase()}")
+                fact.evidence?.let { Text("Source: $it", style = MaterialTheme.typography.bodySmall) }
+            }
+            if (step.settings.isEmpty()) Text("Additional settings: Not specified", style = MaterialTheme.typography.bodySmall)
+            step.settings.forEach { fact -> fact.value?.let { setting ->
+                Text("${setting.kind.name.lowercase().replace('_', ' ')}: ${setting.text} · ${fact.provenance.name.lowercase()}")
+                fact.evidence?.let { Text("Source: $it", style = MaterialTheme.typography.bodySmall) }
+            } }
         }
         if (facts.equipment.isEmpty()) Text("Equipment: Unknown (no explicit equipment detected).")
         else {
@@ -332,8 +465,9 @@ private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping:
             facts.equipment.forEach { fact -> fact.value?.let { Text("${it.name} · ${it.requirement.name.lowercase().replace('_', ' ')} — ${fact.evidence.orEmpty()}") } }
         }
         Text("Ingredients", style = MaterialTheme.typography.titleLarge)
-        match.ingredients.forEachIndexed { index, item ->
-            val assessment = PantryRecipeAssessment.assess(item.ingredient, groceries, staples = StapleAssumptions(vm.assumedStaples))
+        if (match == null) CircularProgressIndicator()
+        match?.ingredients?.forEachIndexed { index, item ->
+            val assessment = item.assessment ?: PantryAssessment(item.ingredient, IngredientQuantityStatus.UNCERTAIN)
             val status = when (assessment.status) {
                 IngredientQuantityStatus.SUFFICIENT -> "Enough"
                 IngredientQuantityStatus.SHORT -> "${assessment.shortfall} ${assessment.unit} short"
@@ -349,10 +483,16 @@ private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping:
                     Text(status, style = MaterialTheme.typography.bodySmall)
                     if (assessment.availableAmount != null) Text("Available: ${assessment.availableAmount} ${assessment.unit.orEmpty()}",
                         style = MaterialTheme.typography.labelSmall)
+                    assessment.possibleMatches.forEach { candidate ->
+                        Text("Possible ${assessment.matchRelation?.name?.lowercase()} match: $candidate; not counted as available.")
+                        TextButton(onClick = { vm.saveIngredientMapping(candidate, item.ingredient.name) }) {
+                            Text("Confirm $candidate as ${item.ingredient.name}")
+                        }
+                    }
                     val gap = assessment.shortfall
                     if (assessment.status != IngredientQuantityStatus.SUFFICIENT &&
                         assessment.status != IngredientQuantityStatus.ASSUMED_STAPLE) {
-                        val coverage = recipeShoppingCoverage(gap, item.ingredient.name, assessment.unit, shopping)
+                        val coverage = recipeShoppingCoverage(gap, item.ingredient.name, assessment.unit, shopping, vm.ingredientMappings)
                         if (coverage.pendingTransfer) Text("Checked · awaiting transfer to fridge", color = MaterialTheme.colorScheme.secondary)
                         when (coverage.status) {
                             ShoppingCoverageStatus.COVERED -> Text("Already on list", color = MaterialTheme.colorScheme.primary)
@@ -407,17 +547,19 @@ private fun RecipeDetail(recipe: Recipe, groceries: List<GroceryItem>, shopping:
                 OutlinedTextField(optionalEquipment, { optionalEquipment = it }, label = { Text("Optional equipment") })
                 OutlinedTextField(prepMinutes, { prepMinutes = it }, label = { Text("Prep minutes") })
                 OutlinedTextField(cookMinutes, { cookMinutes = it }, label = { Text("Cook minutes") })
+                OutlinedTextField(restMinutes, { restMinutes = it }, label = { Text("Rest / marinate minutes") })
                 OutlinedTextField(totalMinutes, { totalMinutes = it }, label = { Text("Total minutes") })
             }
         },
         confirmButton = { TextButton(onClick = {
-            fun time(value: String): Fact<Minutes> = value.toDoubleOrNull()?.takeIf { it > 0 }
-                ?.let { Fact(Minutes(it), Provenance.USER_ENTERED, "Entered by user") } ?: Fact<Minutes>(null)
+            fun time(value: String): Fact<Minutes> = parseUserMinutes(value)
             val equipmentFacts = buildList {
                 requiredEquipment.split(',').map(String::trim).filter(String::isNotEmpty).forEach { add(Fact(Equipment(it, Requirement.REQUIRED), Provenance.USER_ENTERED, "Entered by user")) }
                 optionalEquipment.split(',').map(String::trim).filter(String::isNotEmpty).forEach { add(Fact(Equipment(it, Requirement.OPTIONAL), Provenance.USER_ENTERED, "Entered by user")) }
             }
-            vm.saveFacts(recipe.id, RecipeFacts(prep = time(prepMinutes), cook = time(cookMinutes), total = time(totalMinutes), equipment = equipmentFacts, timingOverride = true, equipmentOverride = true))
+            vm.saveFacts(recipe.id, RecipeFacts(prep = time(prepMinutes), cook = time(cookMinutes),
+                rest = time(restMinutes), total = time(totalMinutes), equipment = equipmentFacts,
+                timingOverride = true, equipmentOverride = true))
             editFacts = false
         }) { Text("Save") } },
         dismissButton = { TextButton(onClick = { editFacts = false }) { Text("Cancel") } },
@@ -525,13 +667,19 @@ private fun CookbookDoodle(modifier: Modifier = Modifier) {
     }
 }
 
-private fun sortRecipes(recipes: List<Recipe>, pantry: List<GroceryItem>, today: LocalDate, sort: String, equip: String, duration: Int, staples: Set<String>): List<Recipe> {
+private fun sortRecipes(
+    recipes: List<Recipe>, pantry: List<GroceryItem>, today: LocalDate, sort: String, equip: String,
+    duration: Int, staples: Set<String>, mappings: List<IngredientNameMapping>, kitchen: RecipeKitchenSettings,
+    extractedFacts: Map<String, RecipeFacts>, savedFacts: Map<String, RecipeFacts?>,
+    matchFor: (Recipe) -> RecipeMatch?,
+): List<Recipe> {
+    fun factsFor(recipe: Recipe) = mergeRecipeFacts(extractedFacts[recipe.id] ?: RecipeFacts(), savedFacts[recipe.id])
     val filtered = recipes.filter { recipe ->
-        val facts = recipeFacts(recipe)
+        val facts = factsFor(recipe)
         val filter = when (equip) {
-            "Uses air fryer" -> RecipeEquipmentFilter.AIR_FRYER_USE
-            "Requires only air fryer" -> RecipeEquipmentFilter.AIR_FRYER_ONLY
-            "Uses oven" -> RecipeEquipmentFilter.OVEN
+            "Air fryer" -> RecipeEquipmentFilter.AIR_FRYER_USE
+            "Air fryer only" -> RecipeEquipmentFilter.AIR_FRYER_ONLY
+            "Oven" -> RecipeEquipmentFilter.OVEN
             "Hob" -> RecipeEquipmentFilter.HOB
             "Microwave" -> RecipeEquipmentFilter.MICROWAVE
             "Blender" -> RecipeEquipmentFilter.BLENDER
@@ -539,7 +687,8 @@ private fun sortRecipes(recipes: List<Recipe>, pantry: List<GroceryItem>, today:
             "Unknown" -> RecipeEquipmentFilter.UNKNOWN
             else -> RecipeEquipmentFilter.ANY
         }
-        val equipmentOkay = RecipeFilterRules.equipmentMatches(filter, facts, recipe.instructions)
+        val equipmentOkay = RecipeFilterRules.equipmentMatches(filter, facts, recipe.instructions) &&
+            (!kitchen.onlyEquipmentOwned || RecipeFilterRules.onlyOwnedEquipment(facts, kitchen.ownedEquipment))
         val cap = when (duration) { 1 -> 15.0; 2 -> 30.0; 3 -> 60.0; else -> null }
         val timeOkay = when {
             cap != null -> RecipeFilterRules.durationWithin(facts, cap)
@@ -548,18 +697,22 @@ private fun sortRecipes(recipes: List<Recipe>, pantry: List<GroceryItem>, today:
         }
         equipmentOkay && timeOkay
     }
-    fun score(recipe: Recipe): List<PantryAssessment> = recipe.ingredients.map {
-        PantryRecipeAssessment.assess(it, pantry, today, StapleAssumptions(staples))
-    }
+    fun score(recipe: Recipe) = matchFor(recipe)?.ingredients?.mapNotNull { it.assessment }.orEmpty()
     fun expiring(recipe: Recipe) = score(recipe).count { it.status == IngredientQuantityStatus.SUFFICIENT &&
         it.earliestExpiry != null && !it.earliestExpiry.isAfter(today.plusDays(3)) }
     fun covered(recipe: Recipe) = score(recipe).count { it.status == IngredientQuantityStatus.SUFFICIENT || it.status == IngredientQuantityStatus.ASSUMED_STAPLE }
     fun missing(recipe: Recipe) = score(recipe).count { it.status == IngredientQuantityStatus.MISSING || it.status == IngredientQuantityStatus.SHORT }
     return when (sort) {
         "Use soon-expiring" -> filtered.sortedWith(compareByDescending<Recipe> { expiring(it) }.thenByDescending { covered(it) }.thenBy { missing(it) })
-        "Quickest" -> filtered.sortedWith(compareBy<Recipe> { RecipeFilterRules.durationSortKey(recipeFacts(it), includeEstimates = duration == 4) }.thenBy { it.name })
-        "Quick & easy" -> filtered.sortedWith(compareBy<Recipe> { RecipeFilterRules.durationSortKey(recipeFacts(it), includeEstimates = duration == 4) }
-            .thenBy { requiredEquipmentCount(it) }.thenBy { it.ingredients.size }.thenBy { it.name })
+        "Quickest", "Fastest known time" -> filtered.sortedWith(compareBy<Recipe> {
+            RecipeFilterRules.durationSortKey(factsFor(it), includeEstimates = duration == 4)
+        }.thenBy { it.name })
+        "Preferred appliance" -> filtered.sortedWith(compareBy<Recipe> {
+            RecipeFilterRules.preferredApplianceRank(factsFor(it), kitchen.preferredAppliance)
+        }.thenBy { RecipeFilterRules.durationSortKey(factsFor(it), includeEstimates = duration == 4) }.thenBy { it.name })
+        "Quick & easy" -> filtered.sortedWith(compareBy<Recipe> { RecipeFilterRules.durationSortKey(factsFor(it), includeEstimates = duration == 4) }
+            .thenBy { factsFor(it).equipment.count { fact -> fact.value?.requirement == Requirement.REQUIRED } }
+            .thenBy { it.ingredients.size }.thenBy { it.name })
         else -> filtered.sortedWith(compareByDescending<Recipe> { covered(it) }.thenByDescending { expiring(it) }
             .thenBy { missing(it) }.thenBy { it.name })
     }
@@ -574,20 +727,19 @@ internal fun timeFactLabel(label: String, fact: Fact<Minutes>): String {
     return "$label: $duration$provenance"
 }
 
-private fun requiredEquipmentCount(recipe: Recipe) = recipeFacts(recipe).equipment.count { it.value?.requirement == Requirement.REQUIRED }
-
 private fun recommendationReason(
-    recipe: Recipe, pantry: List<GroceryItem>, today: LocalDate, useSoon: Boolean = false,
-    assumedStaples: Set<String> = StapleAssumptionsStore.DEFAULT, horizonDays: Int = 3,
+    recipe: Recipe, pantry: List<GroceryItem>, today: LocalDate, match: RecipeMatch?,
+    useSoon: Boolean = false, horizonDays: Int = 3,
+    mappings: List<IngredientNameMapping> = emptyList(),
 ): String {
-    val used = recipe.ingredients.asSequence()
-        .map { PantryRecipeAssessment.assess(it, pantry, today, StapleAssumptions(assumedStaples), horizonDays.toLong()) }
-        .filter { it.status == IngredientQuantityStatus.SUFFICIENT && it.earliestExpiry != null }
-        .filter { !useSoon || !it.earliestExpiry!!.isAfter(today.plusDays(horizonDays.toLong())) }
-        .minByOrNull { it.earliestExpiry!! }
-        ?.ingredient?.name?.let { ingredientName ->
-            pantry.filter { it.name.equals(ingredientName, true) && !it.expiryDate.isBefore(today) }
-                .minByOrNull { it.expiryDate }
+    val used = match?.ingredients?.asSequence()
+        ?.mapNotNull { matched ->
+            val expiry = matched.assessment?.earliestExpiry ?: return@mapNotNull null
+            matched.ingredient.name to expiry
+        }?.filter { (_, expiry) -> !useSoon || !expiry.isAfter(today.plusDays(horizonDays.toLong())) }
+        ?.minByOrNull { it.second }?.first?.let { ingredientName ->
+            pantry.filter { IngredientResolver.resolve(ingredientName, it.name, mappings).satisfiesRequirement &&
+                !it.expiryDate.isBefore(today) }.minByOrNull { it.expiryDate }
         }
     if (used == null) return "Explore this recipe"
     if (!useSoon) return "Uses your ${used.name}"

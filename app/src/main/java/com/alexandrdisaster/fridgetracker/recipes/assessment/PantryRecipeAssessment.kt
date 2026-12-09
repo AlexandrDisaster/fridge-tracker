@@ -1,6 +1,9 @@
 package com.alexandrdisaster.fridgetracker.recipes.assessment
 
 import com.alexandrdisaster.fridgetracker.core.GroceryItem
+import com.alexandrdisaster.fridgetracker.core.IngredientNameMapping
+import com.alexandrdisaster.fridgetracker.core.IngredientRelation
+import com.alexandrdisaster.fridgetracker.core.IngredientResolver
 import com.alexandrdisaster.fridgetracker.core.ProductRestockThreshold
 import com.alexandrdisaster.fridgetracker.recipes.RecipeIngredient
 import java.time.LocalDate
@@ -13,7 +16,10 @@ enum class ExpiryStatus { EXPIRED, USE_SOON, NOT_SOON }
 data class StapleAssumptions(
     val assumedAvailable: Set<String> = setOf("water", "salt", "ground black pepper"),
 ) {
-    fun covers(ingredient: String): Boolean = exactKey(ingredient) in assumedAvailable.map(::exactKey).toSet()
+    fun covers(ingredient: String, mappings: List<IngredientNameMapping> = emptyList()): Boolean =
+        IngredientResolver.normalize(ingredient, mappings) in assumedAvailable.map {
+            IngredientResolver.normalize(it, mappings)
+        }.toSet()
 }
 
 data class PantryAssessment(
@@ -25,6 +31,8 @@ data class PantryAssessment(
     val unit: String? = null,
     val earliestExpiry: LocalDate? = null,
     val expiringAmountUsed: Double = 0.0,
+    val possibleMatches: List<String> = emptyList(),
+    val matchRelation: IngredientRelation? = null,
 )
 
 data class ProductAssessment(
@@ -50,29 +58,40 @@ object PantryRecipeAssessment {
         today: LocalDate = LocalDate.now(),
         staples: StapleAssumptions = StapleAssumptions(),
         horizonDays: Long = 3,
+        mappings: List<IngredientNameMapping> = emptyList(),
     ): PantryAssessment {
         require(horizonDays >= 0)
-        val key = exactKey(ingredient.name)
+        val key = IngredientResolver.normalize(ingredient.name, mappings)
         if (key.isEmpty()) return PantryAssessment(ingredient, IngredientQuantityStatus.UNCERTAIN)
-        if (staples.covers(ingredient.name)) {
+        if (staples.covers(ingredient.name, mappings)) {
             return PantryAssessment(ingredient, IngredientQuantityStatus.ASSUMED_STAPLE)
         }
         val requested = parseIngredientMeasure(ingredient.measure)
-        val batches = pantry.filter {
-            !it.expiryDate.isBefore(today) && it.amount > 0 && exactKey(it.name) == key
-        }
+        val eligible = pantry.filter { !it.expiryDate.isBefore(today) && it.amount > 0 }
+        val resolved = eligible.map { item -> item to IngredientResolver.resolve(ingredient.name, item.name, mappings) }
+        val batches = resolved.filter { it.second.satisfiesRequirement }.map { it.first }
+        val possible = resolved.filter { it.second.requiresConfirmation }
+            .map { it.first.name }.distinct()
+        val possibleRelation = resolved.firstOrNull { it.second.requiresConfirmation }?.second?.relation
         if (requested == null) {
-            return PantryAssessment(ingredient, if (batches.isEmpty()) IngredientQuantityStatus.MISSING
-                else IngredientQuantityStatus.UNCERTAIN, earliestExpiry = batches.minOfOrNull { it.expiryDate })
+            return PantryAssessment(ingredient,
+                if (batches.isEmpty()) if (possible.isEmpty()) IngredientQuantityStatus.MISSING else IngredientQuantityStatus.UNCERTAIN
+                else IngredientQuantityStatus.UNCERTAIN,
+                earliestExpiry = batches.minOfOrNull { it.expiryDate }, possibleMatches = possible,
+                matchRelation = possibleRelation)
         }
         if (batches.isEmpty()) return PantryAssessment(
-            ingredient, IngredientQuantityStatus.MISSING, requested.amount, 0.0, requested.amount, requested.unit,
+            ingredient,
+            if (possible.isEmpty()) IngredientQuantityStatus.MISSING else IngredientQuantityStatus.UNCERTAIN,
+            requested.amount, 0.0, if (possible.isEmpty()) requested.amount else null, requested.unit,
+            possibleMatches = possible, matchRelation = possibleRelation,
         )
         val converted = batches.mapNotNull { item ->
             normalize(item.amount, item.unit)?.takeIf { it.unit == requested.unit }?.let { item to it.amount }
         }.sortedBy { it.first.expiryDate }
         if (converted.isEmpty()) return PantryAssessment(ingredient, IngredientQuantityStatus.UNCERTAIN,
-            requested.amount, unit = requested.unit, earliestExpiry = batches.minOfOrNull { it.expiryDate })
+            requested.amount, unit = requested.unit, earliestExpiry = batches.minOfOrNull { it.expiryDate },
+            possibleMatches = possible, matchRelation = possibleRelation)
         val available = converted.sumOf { it.second }
         val shortfall = (requested.amount - available).coerceAtLeast(0.0)
         val sufficient = shortfall <= maxOf(1e-9, requested.amount * 1e-9)
@@ -93,7 +112,7 @@ object PantryRecipeAssessment {
                 else -> IngredientQuantityStatus.SHORT
             },
             requested.amount, available, if (hasIncompatibleQuantity && !sufficient) null else shortfall, requested.unit,
-            converted.minOfOrNull { it.first.expiryDate }, expiringAmountUsed,
+            converted.minOfOrNull { it.first.expiryDate }, expiringAmountUsed, possible, possibleRelation,
         )
     }
 
@@ -104,7 +123,7 @@ object PantryRecipeAssessment {
         thresholds: Map<String, ProductRestockThreshold>,
     ): ProductRestockStatus {
         if (!amount.isFinite() || amount <= 0 || unit.isBlank()) return ProductRestockStatus.NO_THRESHOLD
-        val threshold = thresholds[exactKey(name)] ?: return ProductRestockStatus.NO_THRESHOLD
+        val threshold = thresholds[IngredientResolver.normalize(name)] ?: return ProductRestockStatus.NO_THRESHOLD
         val current = normalize(amount, unit)
         val limit = normalize(threshold.amount, threshold.unit)
         if (current != null && limit != null) {
@@ -123,7 +142,7 @@ object PantryRecipeAssessment {
         today: LocalDate,
         horizonDays: Long = 3,
     ): ProductAssessment {
-        val threshold = thresholds[exactKey(item.name)]
+        val threshold = thresholds[IngredientResolver.normalize(item.name)]
         val expiry = when {
             item.expiryDate.isBefore(today) -> ExpiryStatus.EXPIRED
             !item.expiryDate.isAfter(today.plusDays(horizonDays)) -> ExpiryStatus.USE_SOON
@@ -167,14 +186,4 @@ object PantryRecipeAssessment {
             else -> null
         }?.takeIf { it.amount.isFinite() }
     }
-}
-
-private val conservativeAliases = mapOf(
-    "eggs" to "egg", "tomatoes" to "tomato", "potatoes" to "potato", "onions" to "onion",
-    "carrots" to "carrot", "apples" to "apple", "courgette" to "zucchini",
-    "yoghurt" to "yogurt", "aubergine" to "eggplant",
-)
-private fun exactKey(value: String): String {
-    val normalized = value.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
-    return conservativeAliases[normalized] ?: normalized
 }

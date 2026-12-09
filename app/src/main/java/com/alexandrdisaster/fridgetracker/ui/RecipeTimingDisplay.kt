@@ -2,6 +2,26 @@ package com.alexandrdisaster.fridgetracker.ui
 
 import com.alexandrdisaster.fridgetracker.recipes.metadata.Fact
 import com.alexandrdisaster.fridgetracker.recipes.metadata.Minutes
+import com.alexandrdisaster.fridgetracker.recipes.metadata.Provenance
+
+internal fun parseUserMinutes(raw: String): Fact<Minutes> {
+    val value = raw.trim()
+    val range = Regex("""^(\\d+(?:\\.\\d+)?)\\s*[-–]\\s*(\\d+(?:\\.\\d+)?)$""").matchEntire(value)
+    val minutes = range?.let {
+        val low = it.groupValues[1].toDoubleOrNull() ?: return Fact(null)
+        val high = it.groupValues[2].toDoubleOrNull() ?: return Fact(null)
+        if (low <= 0 || high < low) return Fact(null)
+        Minutes(low, high)
+    } ?: value.toDoubleOrNull()?.takeIf { it > 0 }?.let(::Minutes)
+    return minutes?.let { Fact(it, Provenance.USER_ENTERED, "Entered by user") } ?: Fact(null)
+}
+
+internal fun compactTimingSummary(facts: com.alexandrdisaster.fridgetracker.recipes.metadata.RecipeFacts): String {
+    fun time(fact: Fact<Minutes>): String = fact.value?.let {
+        if (it.low == it.high) "${it.high.toInt()}m" else "${it.low.toInt()}–${it.high.toInt()}m"
+    } ?: "—"
+    return "Prep ${time(facts.prep)} · Cook ${time(facts.cook)} · Rest ${time(facts.rest)} · Total ${time(facts.total)}"
+}
 
 internal fun stepTimingLabel(fact: Fact<Minutes>): String {
     val duration = fact.value?.let {

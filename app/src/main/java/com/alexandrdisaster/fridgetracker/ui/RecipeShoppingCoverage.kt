@@ -1,6 +1,7 @@
 package com.alexandrdisaster.fridgetracker.ui
 
-import com.alexandrdisaster.fridgetracker.core.ProductNameNormalizer
+import com.alexandrdisaster.fridgetracker.core.IngredientNameMapping
+import com.alexandrdisaster.fridgetracker.core.IngredientResolver
 import com.alexandrdisaster.fridgetracker.core.ShoppingItem
 
 internal enum class ShoppingCoverageStatus { NONE, PARTIAL, COVERED, INCOMPATIBLE }
@@ -17,10 +18,11 @@ internal fun recipeShoppingCoverage(
     name: String,
     unit: String?,
     shopping: List<ShoppingItem>,
+    mappings: List<IngredientNameMapping> = emptyList(),
 ): RecipeShoppingCoverage {
     if (shortfall == null || shortfall <= 0.0 || unit == null)
         return RecipeShoppingCoverage(ShoppingCoverageStatus.NONE)
-    val matching = shopping.filter { ProductNameNormalizer.normalize(it.name) == ProductNameNormalizer.normalize(name) }
+    val matching = shopping.filter { IngredientResolver.resolve(name, it.name, mappings).satisfiesRequirement }
     val pending = matching.any(ShoppingItem::isPendingTransfer)
     val active = matching.filterNot(ShoppingItem::isPendingTransfer)
     if (active.isEmpty()) return RecipeShoppingCoverage(ShoppingCoverageStatus.NONE, pendingTransfer = pending)

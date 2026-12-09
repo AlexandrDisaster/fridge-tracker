@@ -11,16 +11,49 @@ object RecipeFilterRules {
         return when (filter) {
             RecipeEquipmentFilter.ANY -> true
             RecipeEquipmentFilter.UNKNOWN -> known.isEmpty() || known.any { it.requirement == Requirement.UNKNOWN }
-            RecipeEquipmentFilter.AIR_FRYER_USE -> required.any { it.contains("air fryer") }
-            RecipeEquipmentFilter.AIR_FRYER_ONLY -> required.size == 1 && required.single().contains("air fryer") &&
+            RecipeEquipmentFilter.AIR_FRYER_USE -> required.any { equipmentCategory(it) == "air fryer" }
+            RecipeEquipmentFilter.AIR_FRYER_ONLY -> required.size == 1 && equipmentCategory(required.single()) == "air fryer" &&
                 known.none { it.requirement == Requirement.UNKNOWN }
-            RecipeEquipmentFilter.OVEN -> required.any { it == "oven" || it.contains(" oven") }
-            RecipeEquipmentFilter.HOB -> required.any { it in setOf("hob", "stove", "stovetop") }
-            RecipeEquipmentFilter.MICROWAVE -> required.any { it.contains("microwave") }
-            RecipeEquipmentFilter.BLENDER -> required.any { it.contains("blender") }
+            RecipeEquipmentFilter.OVEN -> required.any { equipmentCategory(it) == "oven" }
+            RecipeEquipmentFilter.HOB -> required.any { equipmentCategory(it) == "hob" }
+            RecipeEquipmentFilter.MICROWAVE -> required.any { equipmentCategory(it) == "microwave" }
+            RecipeEquipmentFilter.BLENDER -> required.any { equipmentCategory(it) == "blender" }
             RecipeEquipmentFilter.NO_COOK -> instructions.orEmpty().contains("no-cook", true) ||
                 instructions.orEmpty().contains("no cook", true) ||
                 instructions.orEmpty().contains("without cooking", true)
+        }
+    }
+
+    /** Strict owned-equipment filtering excludes absent metadata and any unknown requirement. */
+    fun onlyOwnedEquipment(facts: RecipeFacts, owned: Set<String>): Boolean {
+        if (facts.equipment.isEmpty() || facts.equipment.any { it.value == null || it.value.requirement == Requirement.UNKNOWN }) return false
+        val required = facts.equipment.filter { it.value?.requirement == Requirement.REQUIRED }
+            .mapNotNull { it.value?.name }.map(::equipmentCategory).toSet()
+        if (required.isEmpty()) return false
+        val available = owned.map(::equipmentCategory).toSet()
+        return required.all { it in available }
+    }
+
+    /** Rank matching preferred equipment first; this never implies an alternate cooking method. */
+    fun preferredApplianceRank(facts: RecipeFacts, preferred: String): Int {
+        if (preferred.isBlank()) return 1
+        if (facts.equipment.any { it.value?.requirement == Requirement.UNKNOWN || it.value == null }) return 2
+        val wanted = equipmentCategory(preferred)
+        val required = facts.equipment.filter { it.value?.requirement == Requirement.REQUIRED }
+            .mapNotNull { it.value?.name }.map(::equipmentCategory)
+        return if (required.any { it == wanted }) 0 else 1
+    }
+
+    private fun equipmentCategory(value: String): String {
+        val normalized = value.lowercase().replace('-', ' ').replace('/', ' ').replace(Regex("\\s+"), " ").trim()
+        return when {
+            normalized == "air fryer" || normalized == "airfryer" -> "air fryer"
+            normalized.contains("oven") -> "oven"
+            normalized.contains("microwave") -> "microwave"
+            normalized == "blender" -> "blender"
+            normalized in setOf("hob", "hob pan", "stove", "stovetop", "pan", "frying pan", "skillet", "saucepan", "sauce pan", "pot") -> "hob"
+            normalized == "food processor" || normalized == "processor" -> "food processor"
+            else -> normalized
         }
     }
 

@@ -4,17 +4,26 @@ import android.content.Context
 import androidx.room.withTransaction
 import com.alexandrdisaster.fridgetracker.core.*
 import com.alexandrdisaster.fridgetracker.notifications.PantryAlertNotifications
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.LocalDate
 import java.util.UUID
 
 class RoomPantryRepository internal constructor(
     private val db: PantryDatabase,
     private val appContext: Context,
+    private val ingredientMappings: IngredientNameMappingStore? = null,
 ) : PantryRepository {
     constructor(context: Context) : this(
         PantryDatabase.get(context.applicationContext),
         context.applicationContext,
+        IngredientNameMappingStore(File(context.applicationContext.filesDir, "ingredient-mappings.properties")),
+    )
+
+    constructor(context: Context, mappings: IngredientNameMappingStore) : this(
+        PantryDatabase.get(context.applicationContext), context.applicationContext, mappings,
     )
 
     private val dao = db.pantry()
@@ -65,9 +74,10 @@ class RoomPantryRepository internal constructor(
 
     /** Merge identical product batches, but keep different units or expiry dates distinct. */
     private suspend fun saveOrStack(row: GroceryRow) {
+        val mappings = ingredientMappings?.let { withContext(Dispatchers.IO) { it.mappings() } }.orEmpty()
         val matchingBatch = dao.groceriesExpiringOn(row.expiryDay).firstOrNull { candidate ->
             candidate.id != row.id &&
-                normalize(candidate.name) == normalize(row.name) &&
+                IngredientResolver.resolve(row.name, candidate.name, mappings).satisfiesRequirement &&
                 normalize(candidate.unit) == normalize(row.unit)
         }
         if (matchingBatch == null) {
@@ -98,8 +108,10 @@ class RoomPantryRepository internal constructor(
     override suspend fun ensureShoppingAmount(entry: ShoppingEntry): Boolean = db.withTransaction {
         require(entry.name.isNotBlank() && entry.unit.isNotBlank())
         require(entry.amount.isFinite() && entry.amount > 0.0)
-        val name = ProductNameNormalizer.normalize(entry.name)
-        val same = dao.shoppingForRequirements().filter { ProductNameNormalizer.normalize(it.name) == name }
+        val mappings = ingredientMappings?.let { withContext(Dispatchers.IO) { it.mappings() } }.orEmpty()
+        val same = dao.shoppingForRequirements().filterNot { it.isChecked }.filter {
+            IngredientResolver.resolve(entry.name, it.name, mappings).satisfiesRequirement
+        }
         if (same.isEmpty()) {
             dao.add(ShoppingRow(UUID.randomUUID().toString(), entry.name.trim(), entry.amount, entry.unit.trim()))
             return@withTransaction true

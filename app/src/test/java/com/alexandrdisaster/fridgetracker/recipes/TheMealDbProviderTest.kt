@@ -24,7 +24,8 @@ class TheMealDbProviderTest {
         }
         val meal = provider.searchByName(" café & + ").single()
         assertEquals(Recipe("42", "Bean stew", listOf(RecipeIngredient("Green beans", "2 cups"),
-            RecipeIngredient("Salt")), "Simmer.", null, "Side", "French"), meal)
+            RecipeIngredient("Salt")), "Simmer.", null, "Side", "French",
+            providerId = "42", attribution = "TheMealDB"), meal)
     }
 
     @Test fun ingredientFilterReturnsSummariesWithoutLookup() = runBlocking {
@@ -32,7 +33,7 @@ class TheMealDbProviderTest {
             assertEquals("/api/json/v1/1/filter.php?i=green%20beans", it.file)
             fixture("filter")
         }
-        assertEquals(RecipeSummary("42", "Bean stew", "https://example.com/42.jpg"),
+        assertEquals(RecipeSummary("42", "Bean stew", "https://example.com/42.jpg", providerId = "42"),
             provider.searchByIngredient("green beans").single())
     }
 

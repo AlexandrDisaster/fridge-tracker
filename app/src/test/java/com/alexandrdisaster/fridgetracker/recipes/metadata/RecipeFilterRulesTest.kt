@@ -33,6 +33,29 @@ class RecipeFilterRulesTest {
         assertTrue(RecipeFilterRules.equipmentMatches(RecipeEquipmentFilter.NO_COOK, facts, "This is a no-cook salad."))
     }
 
+    @Test fun combinedPanAndOvenRequirementsDoNotPassAirFryerOnlyOrOvenOnlyOwnership() {
+        val facts = RecipeFacts(equipment = listOf(
+            Fact(Equipment("frying pan", Requirement.REQUIRED), Provenance.EXTRACTED, "Heat pan."),
+            Fact(Equipment("oven", Requirement.REQUIRED), Provenance.EXTRACTED, "Bake."),
+        ))
+        assertFalse(RecipeFilterRules.equipmentMatches(RecipeEquipmentFilter.AIR_FRYER_ONLY, facts, null))
+        assertFalse(RecipeFilterRules.onlyOwnedEquipment(facts, setOf("Oven")))
+        assertTrue(RecipeFilterRules.onlyOwnedEquipment(facts, setOf("Oven", "Hob / pan")))
+    }
+
+    @Test fun unknownEquipmentIsExcludedFromOwnedEquipmentVerification() {
+        val unknown = RecipeFacts(equipment = listOf(Fact(Equipment("appliance", Requirement.UNKNOWN))))
+        assertFalse(RecipeFilterRules.onlyOwnedEquipment(unknown, setOf("oven")))
+    }
+
+    @Test fun preferredApplianceRanksExactRequiredMethodAhead() {
+        val facts = RecipeFacts(equipment = listOf(
+            Fact(Equipment("air-fryer", Requirement.REQUIRED), Provenance.EXTRACTED),
+        ))
+        assertTrue(RecipeFilterRules.preferredApplianceRank(facts, "Air fryer") <
+            RecipeFilterRules.preferredApplianceRank(RecipeFacts(), "Air fryer"))
+    }
+
     @Test fun unknownAndEstimatedDurationsNeedExplicitEstimateChoice() {
         val unknown = RecipeFacts()
         val estimate = RecipeFacts(total = Fact(Minutes(12.0), Provenance.ESTIMATED, "heuristic"))

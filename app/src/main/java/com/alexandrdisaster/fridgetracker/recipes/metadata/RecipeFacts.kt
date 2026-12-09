@@ -7,6 +7,8 @@ enum class Requirement { REQUIRED, OPTIONAL, UNKNOWN }
 enum class Target { APPLIANCE, FOOD_INTERNAL, UNKNOWN }
 enum class OvenMode { FAN, CONVENTIONAL }
 
+const val RECIPE_FACTS_PARSER_VERSION = 2
+
 data class Fact<T>(val value: T?, val provenance: Provenance = Provenance.UNKNOWN, val evidence: String? = null)
 data class Minutes(val low: Double, val high: Double = low)
 data class Temperature(val degrees: Int, val scale: Char, val target: Target, val mode: OvenMode?)
