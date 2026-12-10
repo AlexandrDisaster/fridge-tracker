@@ -7,7 +7,7 @@ enum class Requirement { REQUIRED, OPTIONAL, UNKNOWN }
 enum class Target { APPLIANCE, FOOD_INTERNAL, UNKNOWN }
 enum class OvenMode { FAN, CONVENTIONAL }
 
-const val RECIPE_FACTS_PARSER_VERSION = 4
+const val RECIPE_FACTS_PARSER_VERSION = 5
 
 data class Fact<T>(val value: T?, val provenance: Provenance = Provenance.UNKNOWN, val evidence: String? = null)
 data class Minutes(val low: Double, val high: Double = low)
@@ -48,7 +48,7 @@ private val optional = pattern("""\b(?:optional(?:ly)?|if available)\b""")
 private val prepAction = pattern("""\b(?:prepare|chop|dice|mince|slice|grate|peel|shred|mix|combine|whisk|measure|assemble|knead|blend)\b""")
 private val cookAction = pattern("""\b(?:bake|roast|cook|simmer|boil|fry|saute|sauté|grill|broil|air[- ]fry|microwave|steam|poach|toast|sear)\b""")
 private val restAction = pattern("""\b(?:rest|marinate|soak|chill|refrigerate|rise|proof)\b|\blet\s+(?:it\s+)?(?:stand|sit)\b""")
-private val required = pattern("""^\s*(?:preheat|use|heat|place|transfer|cook|bake|blend)\b""")
+private val required = pattern("""(?:^\s*|\bthen\s+)(?:preheat|use|heat|place|transfer|cook|bake|blend)\b""")
 private val uncertain = pattern("""\b(?:not|never|avoid|without|if|unless|don't)\b""")
 private val internalCue = pattern("""\b(?:internal(?: temperature)?|core temperature|thermometer)\b""")
 private val applianceCue = pattern("""\b(?:oven|preheat|bake|roast|air[- ]fryer|fan|conventional)\b""")
@@ -105,7 +105,7 @@ fun recipeFacts(recipe: Recipe, overrideFacts: RecipeFacts.() -> RecipeFacts = {
                 applianceAlternative.containsMatchIn(clause) -> Requirement.UNKNOWN
                 optional.containsMatchIn(clause) -> Requirement.OPTIONAL
                 uncertain.containsMatchIn(clause) -> Requirement.UNKNOWN
-                required.containsMatchIn(clause) -> Requirement.REQUIRED
+                required.containsMatchIn(clause.substring(0, m.range.first)) -> Requirement.REQUIRED
                 else -> Requirement.UNKNOWN
             }
             equipment += extracted(Equipment(m.value.lowercase(), requirement), clause.trim())

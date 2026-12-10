@@ -19,6 +19,20 @@ class RecipeFactsTest {
         assertEquals(null, reverse.total.value)
     }
 
+    @Test fun explicitEquipmentAfterThenIsRequiredButConditionalUseIsNot() {
+        val facts = recipeFacts(recipe("Rest for 5 minutes, then bake in the oven at 180 C for 20 minutes."))
+        assertEquals(Requirement.REQUIRED, facts.equipment.single().value?.requirement)
+        assertEquals(Minutes(5.0), facts.rest.value)
+        assertEquals(Minutes(20.0), facts.cook.value)
+        for (text in listOf("Rest, then do not use an oven.", "Rest, then if needed use an oven.")) {
+            assertEquals(Requirement.UNKNOWN, recipeFacts(recipe(text)).equipment.single().value?.requirement)
+        }
+        assertEquals(Requirement.OPTIONAL,
+            recipeFacts(recipe("Rest, then optionally use an oven.")).equipment.single().value?.requirement)
+        assertEquals(Requirement.UNKNOWN,
+            recipeFacts(recipe("An oven is mentioned, then bake for 20 minutes.")).equipment.single().value?.requirement)
+    }
+
     @Test fun unknownWithoutInstructions() {
         assertEquals(RecipeFacts(), recipeFacts(recipe(null)))
     }
