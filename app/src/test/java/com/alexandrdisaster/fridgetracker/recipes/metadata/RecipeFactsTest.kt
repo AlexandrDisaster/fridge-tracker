@@ -7,6 +7,18 @@ import org.junit.Test
 class RecipeFactsTest {
     private fun recipe(text: String?) = Recipe("1", "Dish", emptyList(), text)
 
+    @Test fun mixedActionsUseTheNearestPrecedingAction() {
+        val facts = recipeFacts(recipe("Rest for 5 minutes, then bake for 20 minutes, then chop for 2 minutes."))
+        assertEquals(Minutes(5.0), facts.rest.value)
+        assertEquals(Minutes(20.0), facts.cook.value)
+        assertEquals(Minutes(2.0), facts.prep.value)
+        assertEquals(null, facts.total.value)
+        val reverse = recipeFacts(recipe("Bake for 20 minutes, then let it stand for 5 minutes."))
+        assertEquals(Minutes(20.0), reverse.cook.value)
+        assertEquals(Minutes(5.0), reverse.rest.value)
+        assertEquals(null, reverse.total.value)
+    }
+
     @Test fun unknownWithoutInstructions() {
         assertEquals(RecipeFacts(), recipeFacts(recipe(null)))
     }

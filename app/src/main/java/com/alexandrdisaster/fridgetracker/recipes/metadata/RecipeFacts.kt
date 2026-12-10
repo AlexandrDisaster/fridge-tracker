@@ -7,7 +7,7 @@ enum class Requirement { REQUIRED, OPTIONAL, UNKNOWN }
 enum class Target { APPLIANCE, FOOD_INTERNAL, UNKNOWN }
 enum class OvenMode { FAN, CONVENTIONAL }
 
-const val RECIPE_FACTS_PARSER_VERSION = 3
+const val RECIPE_FACTS_PARSER_VERSION = 4
 
 data class Fact<T>(val value: T?, val provenance: Provenance = Provenance.UNKNOWN, val evidence: String? = null)
 data class Minutes(val low: Double, val high: Double = low)
@@ -85,10 +85,9 @@ fun recipeFacts(recipe: Recipe, overrideFacts: RecipeFacts.() -> RecipeFacts = {
                 explicit?.startsWith("cook") == true -> "cook"
                 explicit == "total" -> "total"
                 explicit != null -> "rest"
-                restAction.findAll(before).lastOrNull() != null -> "rest"
-                cookAction.findAll(before).lastOrNull() != null -> "cook"
-                prepAction.findAll(before).lastOrNull() != null -> "prep"
-                else -> null
+                else -> listOf("rest" to restAction, "cook" to cookAction, "prep" to prepAction)
+                    .mapNotNull { (kind, regex) -> regex.findAll(before).lastOrNull()?.let { kind to it.range.first } }
+                    .maxByOrNull { it.second }?.first
             }
             if (field != null) {
                 val stageFact = extracted(Minutes(low, high), clause)
